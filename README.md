@@ -57,7 +57,9 @@ combines two independent detection engines:
 
 2. **AI-Generated Image Detection** — classifies images as likely authentic,
    likely AI-generated, or uncertain, using a lightweight CNN trained on CPU
-   plus image-forensic features (FFT / DCT / noise / metadata).
+   plus image-forensic features (FFT / DCT / noise / metadata).  Includes
+   Grad-CAM explainability heatmaps and a transformation-robustness test
+   battery for research evaluation.
 
 The two engines are **kept independent**: an image can be AI-generated *and*
 have duplicates; an authentic photo can also be edited or compressed. Their
@@ -65,6 +67,21 @@ scores are never merged into a single "authenticity" score.
 
 **All processing is local.** No images are uploaded to external servers. No
 paid APIs are required. No dedicated GPU is needed.
+
+---
+
+### Research-ready evaluation
+
+Sentinel includes tools for rigorous evaluation:
+
+- **CIFAKE integration** — load real CIFAKE datasets (authentic photos +
+  AI-generated images from Stable Diffusion, Midjourney, DALL-E, etc.)
+- **Cross-generator evaluation** — train on some generators, test on held-out
+  generators you never trained on, measuring generalization
+- **Transformation robustness** — test detection accuracy under crop, JPEG
+  compression, resize, screenshot simulation, colour adjustment, blur, and
+  grayscale; output CSV/JSON reports with accuracy, FPR, FNR per transform
+
 
 ---
 
@@ -174,7 +191,18 @@ python run.py --api --port 8000
 # Then open: http://127.0.0.1:8000/docs
 
 # Train the AI classifier on synthetic data
-python train_ai.py
+python train_ai.py --epochs 10
+
+# Train on real CIFAKE data
+python train_ai.py --real-data --data-dir ./cifake --epochs 20
+
+# Cross-generator: train on Stable Diffusion + DALL-E, test on Midjourney
+python train_ai.py --real-data --data-dir ./cifake --cross-generator \
+    --train-gens stable_diffusion dall_e --test-gens midjourney --epochs 20
+
+# Run transformation robustness battery after training
+python train_ai.py --real-data --data-dir ./cifake --robustness \
+    --robustness-data-dir ./cifake/test
 
 # Run an end-to-end demonstration
 python demo.py
@@ -280,7 +308,7 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 python -m pytest tests/ -v
 ```
 
-**54 tests** covering:
+**67 tests** covering:
 
 - SHA-256 exact duplicates across directories
 - Resized, compressed, cropped, rotated near-duplicate detection
@@ -293,6 +321,9 @@ python -m pytest tests/ -v
 - Recommendation scoring and ranking
 - Quarantine, restore, and safe deletion
 - Forensic metadata, frequency, and noise analysis
+- CIFAKE dataset loading and generator normalization
+- Cross-generator train/test splits
+- Transformation robustness (crop, JPEG, resize, screenshot, colour, blur, grayscale)
 
 ---
 
@@ -349,11 +380,14 @@ sentinel/
 │   │   └── similarity_engine.py
 │   ├── ai_detection/
 │   │   ├── dataset.py
+│   │   ├── cifake.py
 │   │   ├── preprocessing.py
 │   │   ├── classifier.py
 │   │   ├── training.py
 │   │   ├── inference.py
-│   │   └── evaluation.py
+│   │   ├── evaluation.py
+│   │   ├── explainability.py
+│   │   └── robustness.py
 │   ├── forensics/
 │   │   ├── metadata.py
 │   │   ├── frequency_analysis.py
@@ -387,7 +421,9 @@ sentinel/
 │   ├── test_forensic_engine.py
 │   ├── test_management_recommendations.py
 │   ├── test_management_quarantine.py
-│   └── test_management_deletion.py
+│   ├── test_management_deletion.py
+│   ├── test_cifake.py
+│   └── test_robustness.py
 ├── sample_images/
 └── ...
 ```
@@ -407,6 +443,9 @@ sentinel/
 - [x] CI — GitHub Actions workflow (`.github/workflows/test.yml`)
 - [x] Docker — `Dockerfile` + `docker-compose.yml`
 - [x] Grad-CAM — Explainability heatmaps for AI detection (`app/ai_detection/explainability.py`)
+- [x] CIFAKE integration — Real dataset loader with generator metadata (`app/ai_detection/cifake.py`)
+- [x] Cross-generator evaluation — Train on held-out generators, test on unseen ones
+- [x] Robustness battery — Transformation testing (crop, JPEG, resize, screenshot, colour, blur, grayscale)
 
 ---
 
