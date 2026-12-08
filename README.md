@@ -196,6 +196,14 @@ python train_ai.py --epochs 10
 # Train on real CIFAKE data
 python train_ai.py --real-data --data-dir ./cifake --epochs 20
 
+# Download CIFAKE from the web and train on it
+python train_ai.py --download-cifake --data-dir ./cifake --epochs 20
+
+# Download from a specific URL, then cross-generator evaluate
+python train_ai.py --download-cifake --cifake-url <URL> --data-dir ./cifake \
+    --cross-generator --train-gens stable_diffusion dall_e \
+    --test-gens midjourney --epochs 20
+
 # Cross-generator: train on Stable Diffusion + DALL-E, test on Midjourney
 python train_ai.py --real-data --data-dir ./cifake --cross-generator \
     --train-gens stable_diffusion dall_e --test-gens midjourney --epochs 20
@@ -308,7 +316,7 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 python -m pytest tests/ -v
 ```
 
-**67 tests** covering:
+**74 tests** covering:
 
 - SHA-256 exact duplicates across directories
 - Resized, compressed, cropped, rotated near-duplicate detection
@@ -324,6 +332,7 @@ python -m pytest tests/ -v
 - CIFAKE dataset loading and generator normalization
 - Cross-generator train/test splits
 - Transformation robustness (crop, JPEG, resize, screenshot, colour, blur, grayscale)
+- CIFAKE download, archive extraction, and structure reorganization
 
 ---
 
@@ -381,6 +390,7 @@ sentinel/
 │   ├── ai_detection/
 │   │   ├── dataset.py
 │   │   ├── cifake.py
+│   │   ├── download.py
 │   │   ├── preprocessing.py
 │   │   ├── classifier.py
 │   │   ├── training.py
@@ -423,7 +433,8 @@ sentinel/
 │   ├── test_management_quarantine.py
 │   ├── test_management_deletion.py
 │   ├── test_cifake.py
-│   └── test_robustness.py
+│   ├── test_robustness.py
+│   └── test_download.py
 ├── sample_images/
 └── ...
 ```
@@ -446,6 +457,7 @@ sentinel/
 - [x] CIFAKE integration — Real dataset loader with generator metadata (`app/ai_detection/cifake.py`)
 - [x] Cross-generator evaluation — Train on held-out generators, test on unseen ones
 - [x] Robustness battery — Transformation testing (crop, JPEG, resize, screenshot, colour, blur, grayscale)
+- [x] CIFAKE download — Automated download, extraction, and reorganization (`app/ai_detection/download.py`)
 
 ---
 

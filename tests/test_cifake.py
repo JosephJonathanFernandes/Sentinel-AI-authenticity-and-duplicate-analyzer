@@ -42,7 +42,7 @@ def test_normalise_generator():
     assert _normalise_generator("Midjourney") == "midjourney"
     assert _normalise_generator("DALL-E") == "dall_e"
     assert _normalise_generator("sdxl") == "stable_diffusion"
-    assert _normalise_generator("unknown_gen_xyz") == "unknown_gen_xyz"
+    assert _normalise_generator("unknown_gen_xyz") is None
     assert _normalise_generator(None) is None
 
 

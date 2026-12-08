@@ -79,7 +79,7 @@ def _normalise_generator(name: Optional[str]) -> Optional[str]:
     for pattern, canonical in _GENERATOR_PATTERNS:
         if pattern.search(lower):
             return canonical
-    return name.lower().replace(" ", "_")
+    return None  # Unknown name — not a recognized generator
 
 
 def load_cifake(
@@ -146,7 +146,7 @@ def load_cifake(
         subdirs = [d for d in fake_dir.iterdir() if d.is_dir()]
         if subdirs:
             for gen_dir in sorted(subdirs):
-                generator = _normalise_generator(gen_dir.name)
+                generator = _normalise_generator(gen_dir.name) or "unknown"
                 for p in sorted(gen_dir.iterdir()):
                     if p.is_file() and p.suffix.lower() in valid_extensions:
                         manifest.synthetic.setdefault(generator, []).append(
@@ -159,7 +159,7 @@ def load_cifake(
         else:
             for p in sorted(fake_dir.iterdir()):
                 if p.is_file() and p.suffix.lower() in valid_extensions:
-                    generator = _normalise_generator(p.stem)
+                    generator = _normalise_generator(p.stem) or "unknown"
                     manifest.synthetic.setdefault(generator, []).append(
                         CifakeImage(
                             path=p, label=LABEL_SYNTHETIC, split=split,

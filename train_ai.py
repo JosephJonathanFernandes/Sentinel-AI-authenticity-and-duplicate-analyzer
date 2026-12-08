@@ -1,20 +1,25 @@
 """Train the lightweight AI-detection classifier.
 
-Supports two data sources:
+Supports three data sources:
 
 1. Synthetic data (default) — procedurally generated images, fast, no download.
    Good for pipeline smoke-testing.
 2. Real data (--real-data) — CIFAKE-extracted folder with real vs AI-generated
    images.  Use --cross-generator to hold out entire generators from training
    and measure generalization to unseen generators.
+3. Download CIFAKE (--download-cifake) — fetch CIFAKE from a public URL,
+   organize it, then train on it.
 
 Usage:
 
     # Synthetic data (smoke test)
     python train_ai.py --epochs 10
 
-    # Real CIFAKE data
-    python train_ai.py --real-data --data-dir ./cifake --epochs 20
+    # Download CIFAKE and train on it
+    python train_ai.py --download-cifake --data-dir ./cifake --epochs 20
+
+    # Download from a specific URL
+    python train_ai.py --download-cifake --cifake-url <URL> --data-dir ./cifake --epochs 20
 
     # Cross-generator: train on Stable Diffusion + DALL-E, test on Midjourney
     python train_ai.py --real-data --data-dir ./cifake --cross-generator \
@@ -28,19 +33,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 
 import torch
 
 from sentinel.app.ai_detection.dataset import generate_synthetic_images
 from sentinel.app.ai_detection.cifake import load_cifake, manifest_to_split
+from sentinel.app.ai_detection.download import download_cifake
 from sentinel.app.ai_detection.robustness import RobustnessEngine, TRANSFORMS
 from sentinel.app.ai_detection.classifier import LightweightCNN
 from sentinel.app.ai_detection.training import train_model
 from sentinel.app.ai_detection.inference import AIClassifier
 from sentinel.app.ai_detection.evaluation import evaluate_model_on_path
-from sentinel.app.core.image_loader import get_basic_info
 from sentinel.app.config import settings
 
 
@@ -90,10 +94,28 @@ def main() -> None:
     parser.add_argument("--robustness-data-dir", default=None,
                         help="Directory with test/{real,fake} for robustness testing")
 
+    # CIFAKE download
+    parser.add_argument("--download-cifake", action="store_true",
+                        help="Download CIFAKE dataset before training")
+    parser.add_argument("--cifake-url", default=None,
+                        help="Direct CIFAKE download URL (overrides default)")
+    parser.add_argument("--force-download", action="store_true",
+                        help="Re-download CIFAKE even if directory exists")
+
     args = parser.parse_args()
 
     data_dir = Path(args.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
+
+    # ---- 0. Download CIFAKE (optional) ----
+    if args.download_cifake:
+        print("[0/4] Downloading CIFAKE dataset ...")
+        download_cifake(
+            data_dir,
+            url=args.cifake_url,
+            force=args.force_download,
+        )
+        print(f"  CIFAKE dataset ready at {data_dir}")
 
     # ---- 1. Load / generate dataset ----
     if args.real_data:
@@ -124,13 +146,11 @@ def main() -> None:
             n_per_class=args.n_per_class,
             image_size=args.image_size,
         )
-    print(
-        f"    train={len(split.train_images)} val={len(split.val_images)} "
-        f"test={len(split.test_images)}"
-    )
+    print(f"    train={len(split.train_images)} val={len(split.val_images)} "
+          f"test={len(split.test_images)}")
 
     # ---- 2. Train ----
-    print(f"[2/3] Training for up to {args.epochs} epochs ...")
+    print(f"[2/4] Training for up to {args.epochs} epochs ...")
     history = train_model(
         split,
         model_path=args.model_out,
@@ -146,7 +166,7 @@ def main() -> None:
     )
 
     # ---- 3. Evaluate on test split ----
-    print("[3/3] Evaluating on test split ...")
+    print("[3/4] Evaluating on test split ...")
     device = torch.device("cpu")
     test_report = evaluate_model_on_path(
         LightweightCNN,
