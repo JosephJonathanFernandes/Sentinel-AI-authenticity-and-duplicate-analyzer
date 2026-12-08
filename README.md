@@ -221,6 +221,13 @@ python benchmark.py
 # Run with Docker
 docker-compose up --build
 # Then open: http://localhost:8501
+
+# Build a standalone Windows executable (no Python required on target machine)
+python build_exe.py
+# Produces dist/Sentinel.exe — run it directly to launch the dashboard
+
+# Or build manually with PyInstaller
+pyinstaller sentinel.spec --clean --noconfirm
 ```
 
 ---
@@ -367,6 +374,8 @@ sentinel/
 ├── demo.py
 ├── Dockerfile
 ├── docker-compose.yml
+├── build_exe.py
+├── sentinel.spec
 ├── .gitignore
 ├── sentinel.db           # created at runtime (SQLite)
 ├── quarantine/           # created at runtime
@@ -458,6 +467,8 @@ sentinel/
 - [x] Cross-generator evaluation — Train on held-out generators, test on unseen ones
 - [x] Robustness battery — Transformation testing (crop, JPEG, resize, screenshot, colour, blur, grayscale)
 - [x] CIFAKE download — Automated download, extraction, and reorganization (`app/ai_detection/download.py`)
+- [x] Windows executable — PyInstaller spec + build script (`sentinel.spec`, `build_exe.py`)
+- [x] Release CI — GitHub Actions builds `.exe` on version tags (`.github/workflows/release.yml`)
 
 ---
 

@@ -1,0 +1,42 @@
+# GitHub Actions workflow: build Windows executable on release tags.
+# Creates a GitHub Release with the Sentinel .exe attached.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
+
+      - name: Build executable
+        run: |
+          pyinstaller sentinel.spec --clean --noconfirm
+
+      - name: Rename executable
+        run: |
+          Rename-Item -Path "dist/Sentinel.exe" -NewName "Sentinel-${{ github.ref_name }}.exe"
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v1
+        with:
+          files: dist/Sentinel-${{ github.ref_name }}.exe
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
