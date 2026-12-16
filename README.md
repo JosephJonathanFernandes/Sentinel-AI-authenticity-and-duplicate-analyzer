@@ -323,7 +323,7 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 python -m pytest tests/ -v
 ```
 
-**74 tests** covering:
+**97 tests** covering:
 
 - SHA-256 exact duplicates across directories
 - Resized, compressed, cropped, rotated near-duplicate detection
@@ -340,6 +340,9 @@ python -m pytest tests/ -v
 - Cross-generator train/test splits
 - Transformation robustness (crop, JPEG, resize, screenshot, colour, blur, grayscale)
 - CIFAKE download, archive extraction, and structure reorganization
+- Watch mode debounce and event filtering
+- Pixel-level diff computation (identical, different, partial)
+- Metadata tampering signals (editing software, timestamp inconsistency, future dates)
 
 ---
 
@@ -386,7 +389,8 @@ sentinel/
 │   ├── core/
 │   │   ├── scanner.py
 │   │   ├── image_loader.py
-│   │   └── file_manager.py
+│   │   ├── file_manager.py
+│   │   └── watch.py
 │   ├── database/
 │   │   ├── models.py
 │   │   ├── database.py
@@ -395,7 +399,8 @@ sentinel/
 │   │   ├── exact_hash.py
 │   │   ├── perceptual_hash.py
 │   │   ├── feature_matching.py
-│   │   └── similarity_engine.py
+│   │   ├── similarity_engine.py
+│   │   └── diff_viewer.py
 │   ├── ai_detection/
 │   │   ├── dataset.py
 │   │   ├── cifake.py
@@ -411,7 +416,8 @@ sentinel/
 │   │   ├── metadata.py
 │   │   ├── frequency_analysis.py
 │   │   ├── noise_analysis.py
-│   │   └── forensic_engine.py
+│   │   ├── forensic_engine.py
+│   │   └── tamper_detection.py
 │   ├── management/
 │   │   ├── recommendations.py
 │   │   ├── quarantine.py
@@ -443,7 +449,10 @@ sentinel/
 │   ├── test_management_deletion.py
 │   ├── test_cifake.py
 │   ├── test_robustness.py
-│   └── test_download.py
+│   ├── test_download.py
+│   ├── test_watch.py
+│   ├── test_diff_viewer.py
+│   └── test_tamper_detection.py
 ├── sample_images/
 └── ...
 ```
@@ -469,6 +478,9 @@ sentinel/
 - [x] CIFAKE download — Automated download, extraction, and reorganization (`app/ai_detection/download.py`)
 - [x] Windows executable — PyInstaller spec + build script (`sentinel.spec`, `build_exe.py`)
 - [x] Release CI — GitHub Actions builds `.exe` on version tags (`.github/workflows/release.yml`)
+- [x] Watch mode — Real-time folder monitoring with auto-scan (`app/core/watch.py`)
+- [x] Diff viewer — Pixel-level difference visualization for near-duplicates (`app/duplicate_detection/diff_viewer.py`)
+- [x] Metadata tampering — EXIF tampering detection with risk scoring (`app/forensics/tamper_detection.py`)
 
 ---
 
