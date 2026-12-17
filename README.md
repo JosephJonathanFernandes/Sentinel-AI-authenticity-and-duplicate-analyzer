@@ -92,10 +92,16 @@ Sentinel includes tools for rigorous evaluation:
 | **Exact Duplicate Detection** | SHA-256 byte hashing, cross-directory grouping, redundant-storage calculation, highest-resolution primary recommendation |
 | **Near-Duplicate Detection** | pHash / dHash / aHash + Hamming distance, ORB keypoint matching (Lowe's ratio test), weighted combined similarity, configurable threshold |
 | **AI-Generated Detection** | Lightweight CNN (~0.5M params), explicit "uncertain" confidence band, accuracy/precision/recall/F1/ROC-AUC metrics, Grad-CAM explainability heatmaps |
-| **Image Forensics** | EXIF/metadata extraction, FFT/DCT frequency analysis, noise-residual analysis, composite anomaly score |
 | **Smart Retention** | Per-group recommendation scoring (resolution, file size, metadata, sharpness) with human-readable explanations |
 | **Safe Management** | Quarantine-by-default, explicit confirmation for permanent deletion, restore from quarantine, full audit logging |
-| **Interactive Dashboard** | Dark-themed Streamlit UI with 8 sections: Overview, Scan, Exact Duplicates, Near Duplicates, AI Detection, Forensics, Reports, Settings |
+| **Interactive Dashboard** | Dark-themed Streamlit UI with 10 sections: Overview, Scan, Exact Duplicates, Near Duplicates, AI Detection, Forensics, Fine-Tuning, Automation, Reports, Settings |
+| **Fine-Tuning UI** | Train the detector on your own labelled images (real/ + fake/), class-balanced loss, validation metrics, one-click promotion with automatic backup |
+| **Resumable Scans** | Atomic JSON checkpoints saved during indexing; interrupted scans resume without re-processing finished files; idempotent rescans |
+| **Image Forensics** | EXIF/metadata extraction, tampering detection (editing software, timestamp inconsistencies, future dates), FFT/DCT frequency analysis, noise-residual analysis, composite anomaly score |
+| **Diff Viewer** | Pixel-level difference heatmaps for near-duplicate pairs (`app/duplicate_detection/diff_viewer.py`) |
+| **Watch Mode** | Real-time folder monitoring via filesystem events (watchdog) with debounce and batching, exposed in the Automation page |
+| **Webhooks** | Opt-in metadata-only event notifications with HMAC-SHA256 signing, retries with exponential backoff, path redaction by default |
+| **Metadata Sync** | Opt-in, pixels-free inventory snapshot to a local/network folder or HTTP endpoint, with SHA-256 checksums; image bytes are never uploaded |
 | **Reports** | CSV, JSON, and PDF export of scan summaries, duplicate groups, near-duplicate pairs, and AI results |
 | **Database** | SQLite via SQLAlchemy 2.0; paths and metadata only — image binaries are never stored |
 | **Performance** | Batched scanning, hash caching, incremental scans, progress indicators, graceful corruption handling |
@@ -112,18 +118,18 @@ sentinel/
 ├── app/
 │   ├── main.py              # FastAPI application & REST endpoints
 │   ├── config.py            # Centralized settings & logging
-│   ├── core/                # Scanner, image loader, file manager
+│   ├── core/                # Scanner, image loader, file manager, watch mode, checkpoints, webhooks, metadata sync
 │   ├── database/            # SQLAlchemy models, session, repository
-│   ├── duplicate_detection/ # SHA-256, pHash/dHash/aHash, ORB, similarity engine
-│   ├── ai_detection/        # Dataset, preprocessing, CNN, training, inference, evaluation
-│   ├── forensics/           # Metadata, FFT/DCT, noise, forensic engine
+│   ├── duplicate_detection/ # SHA-256, pHash/dHash/aHash, ORB, similarity engine, diff viewer
+│   ├── ai_detection/        # Dataset, preprocessing, CNN, training, inference, explainability, fine-tuning
+│   ├── forensics/           # Metadata, FFT/DCT, noise, tamper detection, forensic engine
 │   ├── management/          # Recommendations, quarantine, safe deletion
 │   ├── reports/             # PDF report generation
-│   └── ui/                  # Streamlit dashboard pages
+│   └── ui/                  # Streamlit dashboard pages (10 sections)
 ├── train_ai.py              # CLI model training entrypoint
 ├── benchmark.py             # CPU performance benchmark
 ├── demo.py                  # End-to-end demonstration
-└── tests/                   # 54 unit tests
+└── tests/                   # 151 unit & API tests
 ```
 
 **Design principles:**
@@ -179,7 +185,7 @@ different Python version and a package lacks a wheel, fall back to
 ```powershell
 # From the sentinel/ folder
 
-# Run the full test suite (54 tests)
+# Run the full test suite (151 tests)
 python -m pytest tests/ -v
 
 # Launch the Streamlit dashboard
@@ -230,28 +236,104 @@ python build_exe.py
 pyinstaller sentinel.spec --clean --noconfirm
 ```
 
+### Optional automation configuration
+
+Webhooks and metadata sync are **off by default** and are never required for
+normal use. Configure them with environment variables before launching:
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `SENTINEL_WEBHOOK_ENABLED` | Master switch for automatic webhook events | `false` |
+| `SENTINEL_WEBHOOK_URL` | HTTP(S) endpoint receiving signed JSON events | unset |
+| `SENTINEL_WEBHOOK_SECRET` | HMAC-SHA256 signing key (`X-Sentinel-Signature`) | unset |
+| `SENTINEL_METADATA_SYNC_DIR` | Default folder for metadata-only snapshots | unset |
+| `SENTINEL_METADATA_SYNC_URL` | Default HTTP endpoint for metadata snapshots | unset |
+| `SENTINEL_METADATA_SYNC_TOKEN` | Optional bearer token for the endpoint | unset |
+| `SENTINEL_METADATA_SYNC_INCLUDE_PATHS` | Include absolute file paths in snapshots | `false` |
+| `SENTINEL_METADATA_SYNC_INCLUDE_HASHES` | Include SHA-256 values in snapshots | `true` |
+
+```powershell
+# Example: notify a local integration service after each scan
+$env:SENTINEL_WEBHOOK_ENABLED = "true"
+$env:SENTINEL_WEBHOOK_URL = "http://localhost:9000/hooks/sentinel"
+$env:SENTINEL_WEBHOOK_SECRET = "shared-secret"
+python run.py
+```
+
+```powershell
+# Example: nightly metadata-only inventory into a OneDrive folder
+$env:SENTINEL_METADATA_SYNC_DIR = "C:\Users\Joseph\OneDrive\sentinel-metadata"
+python run.py   # then use Automation → Metadata sync → Export to folder
+```
+
+**Webhook events** (`scan_completed`): JSON envelope with `event`,
+`delivery_id`, `timestamp`, `schema_version`, and `data` (counts only;
+paths redacted unless explicitly included). Failed deliveries are retried on
+network errors, HTTP 5xx, and HTTP 429 with exponential backoff.
+
+**Metadata sync** is a metadata-only inventory: image sizes, dimensions,
+hashes, AI labels, forensic summaries, and duplicate-group counts. It never
+contains image pixels and is written atomically as a timestamped JSON file
+plus `sentinel-metadata-latest.json`, each carrying a SHA-256 checksum.
+
 ---
 
 ## 🖥️ Dashboard Walkthrough
 
-The Streamlit dashboard provides 8 navigation sections:
+The Streamlit dashboard provides 10 navigation sections:
 
 | Section | Purpose |
 |---------|---------|
 | **Overview** | Summary cards: total images, exact groups, near-duplicate pairs, storage savings, AI classification counts |
-| **Scan Images** | Select a folder, run the scan with progress bar, view indexing and detection results |
+| **Scan Images** | Select a folder, run the scan with progress bar, resume interrupted scans from checkpoints, view indexing and detection results |
 | **Exact Duplicates** | Side-by-side previews of byte-identical groups, primary-copy recommendation, quarantine/delete |
 | **Near Duplicates** | Visually similar pairs with similarity scores, matching method, Hamming distance |
-| **AI Image Detection** | Model status, classification results table, single-image inference with uncertain band |
+| **AI Image Detection** | Model status, classification results table, single-image inference with uncertain band, Grad-CAM heatmaps |
 | **Image Forensics** | Per-image metadata, FFT/DCT frequency features, noise-residual analysis, composite anomaly score |
+| **Fine-Tuning** | Label-folder preview with class balance, CPU fine-tuning settings, validation metrics, promote-to-active with backup |
+| **Automation** | Watch mode (folder monitoring), webhook test delivery, metadata-only sync preview/export/push |
 | **Reports** | CSV, JSON, and PDF report generation with download buttons |
 | **Settings** | Configuration paths, detection thresholds, quarantine file management |
+
+### Resumable scans
+
+Scanning is checkpointed automatically:
+
+- Progress is written atomically to `.scan_state/<scan_id>.json` during
+  indexing (every 250 files or 30 seconds, whichever comes first).
+- If a scan is interrupted (app closed, crash, power loss), the next scan of
+  the same folder resumes from the saved checkpoint and skips finished files.
+- Duplicate-detection phases are idempotent and always recomputed over the
+  full database, so resumed scans produce the same results as uninterrupted
+  ones.
+- Rescanning a folder is safe: existing image rows are updated in place
+  instead of violating the unique-path constraint.
+- The scan page shows saved progress and offers a "Discard saved progress"
+  button.
+
+### Fine-tuning workflow
+
+1. Organise labelled images as `real/` + `fake/` (or `authentic/` +
+   `ai_generated/`), optionally nested under `train/` with an optional `val/`.
+2. Open **Fine-Tuning**, point at the folder, and review class counts and
+   balance warnings.
+3. Confirm you have the right to use the images, choose epochs / learning
+   rate / batch size, and start. Training runs on CPU from the existing
+   checkpoint (optional frozen feature extractor).
+4. Review validation accuracy, precision, recall, F1, and ROC-AUC.
+5. Promote the fine-tuned checkpoint to the active model only if you are
+   satisfied. The previous active checkpoint is backed up to
+   `models/backups/` first.
 
 ### Safety in the UI
 
 - Files are **quarantined by default**, never permanently deleted without explicit action.
 - Permanent deletion requires a confirmation dialog.
 - All destructive actions are logged to the `user_actions` table in SQLite.
+- Webhooks are disabled unless explicitly configured and never include image
+  pixels; absolute paths are redacted by default.
+- Metadata sync snapshots contain **no image data** and are only written when
+  the user clicks export or push.
 
 ---
 
@@ -265,11 +347,27 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/health` | GET | Service health check |
-| `/scan` | POST | Scan a directory for images and detect duplicates |
+| `/scan` | POST | Scan a directory (`resume` defaults to `true`); uses checkpoints and upserts index rows |
 | `/duplicates/exact` | GET | List exact duplicate groups |
 | `/duplicates/near` | GET | List near-duplicate pairs |
 | `/dashboard/summary` | GET | Aggregate dashboard metrics |
 | `/images` | GET | List indexed images |
+| `/automation/checkpoints` | GET | List saved scan checkpoints and progress |
+| `/metadata/snapshot` | GET | Return a metadata-only inventory snapshot (no image bytes) |
+| `/metadata/sync` | POST | Export a snapshot to a folder or HTTP endpoint |
+| `/notifications/test` | POST | Send a test webhook using configured environment settings |
+
+Example:
+
+```powershell
+# Scan (resumable by default) and inspect automation state
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/scan `
+  -ContentType application/json `
+  -Body '{"directory": "C:\\Users\\Joseph\\Pictures", "resume": true}'
+
+Invoke-RestMethod http://127.0.0.1:8000/automation/checkpoints
+Invoke-RestMethod http://127.0.0.1:8000/metadata/snapshot
+```
 
 ---
 
@@ -285,6 +383,12 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
   confidence yields an "uncertain" label — never a forced guess.
 - **Missing metadata ≠ AI-generated:** EXIF absence is treated as supporting
   forensic evidence only, never as proof of AI generation.
+- **Opt-in network features only:** webhooks and metadata sync are disabled
+  until configured and explicitly triggered. They carry metadata only — never
+  image pixels or binaries.
+- **Fine-tuning is explicit:** labelled data must be confirmed by the user,
+  and promoting a fine-tuned checkpoint never silently overwrites the active
+  model (the previous checkpoint is backed up first).
 
 ---
 
@@ -314,6 +418,17 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 - **Grad-CAM** — Gradient-based explainability heatmaps show which image
   regions influenced the AI detection prediction
   (`app/ai_detection/explainability.py`).
+- **Fine-tuning quality depends on your labels.** Class-balanced loss helps
+  with imbalance, but a small or noisy personal dataset can overfit. Validation
+  metrics on a tiny split are noisy — review predictions on fresh images.
+- **Checkpoints store processed path lists.** This is fine for personal or
+  medium collections; for millions of files the JSON checkpoint grows large
+  (though it remains far smaller than the images themselves).
+- **Watch mode records detections; it does not scan in the background.** The
+  Automation page shows new files and links to a resumable scan of the folder.
+- **Metadata sync and webhooks are metadata-only by design.** They cannot and
+  do not transmit image pixels. Snapshots are JSON and can be verified with
+  their SHA-256 checksum.
 
 ---
 
@@ -323,7 +438,7 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 python -m pytest tests/ -v
 ```
 
-**97 tests** covering:
+**151 tests** covering:
 
 - SHA-256 exact duplicates across directories
 - Resized, compressed, cropped, rotated near-duplicate detection
@@ -343,6 +458,12 @@ python -m pytest tests/ -v
 - Watch mode debounce and event filtering
 - Pixel-level diff computation (identical, different, partial)
 - Metadata tampering signals (editing software, timestamp inconsistency, future dates)
+- Scan checkpoint round-trip, progress, resumable lookup, corruption handling, sanitised ids
+- Image upsert preserving cached hashes on rescans
+- Fine-tuning dataset discovery, train/val splits, class checks, CPU training, promotion with backup
+- Webhook envelope signing, path redaction, retries, client-error handling, async delivery
+- Metadata-only snapshots (no paths/hashes unless opted in), checksums, folder export, HTTP push
+- FastAPI scan resume, idempotent rescan, metadata snapshot/sync, webhook test, invalid-directory handling
 
 ---
 
@@ -383,6 +504,7 @@ sentinel/
 ├── sentinel.db           # created at runtime (SQLite)
 ├── quarantine/           # created at runtime
 ├── reports/              # created at runtime
+├── .scan_state/          # created at runtime (resumable scan checkpoints)
 ├── app/
 │   ├── main.py           # FastAPI app + REST endpoints
 │   ├── config.py         # settings, paths, logging
@@ -390,7 +512,11 @@ sentinel/
 │   │   ├── scanner.py
 │   │   ├── image_loader.py
 │   │   ├── file_manager.py
-│   │   └── watch.py
+│   │   ├── watch.py          # filesystem watcher (watch mode)
+│   │   ├── checkpoint.py     # resumable scan checkpoints
+│   │   ├── http_utils.py     # JSON POST with retry/backoff
+│   │   ├── notifications.py  # signed metadata-only webhooks
+│   │   └── metadata_sync.py  # metadata-only snapshot export/push
 │   ├── database/
 │   │   ├── models.py
 │   │   ├── database.py
@@ -411,7 +537,8 @@ sentinel/
 │   │   ├── inference.py
 │   │   ├── evaluation.py
 │   │   ├── explainability.py
-│   │   └── robustness.py
+│   │   ├── robustness.py
+│   │   └── finetune.py       # user-driven fine-tuning + promotion
 │   ├── forensics/
 │   │   ├── metadata.py
 │   │   ├── frequency_analysis.py
@@ -431,6 +558,8 @@ sentinel/
 │       ├── duplicate_page.py
 │       ├── ai_detection_page.py
 │       ├── forensic_page.py
+│       ├── finetune_page.py
+│       ├── automation_page.py
 │       ├── reports_page.py
 │       └── settings_page.py
 ├── models/               # trained AI models (runtime)
@@ -452,7 +581,13 @@ sentinel/
 │   ├── test_download.py
 │   ├── test_watch.py
 │   ├── test_diff_viewer.py
-│   └── test_tamper_detection.py
+│   ├── test_tamper_detection.py
+│   ├── test_checkpoint.py
+│   ├── test_notifications.py
+│   ├── test_metadata_sync.py
+│   ├── test_finetune.py
+│   ├── test_repository_upsert.py
+│   └── test_api_scan.py
 ├── sample_images/
 └── ...
 ```
@@ -481,6 +616,11 @@ sentinel/
 - [x] Watch mode — Real-time folder monitoring with auto-scan (`app/core/watch.py`)
 - [x] Diff viewer — Pixel-level difference visualization for near-duplicates (`app/duplicate_detection/diff_viewer.py`)
 - [x] Metadata tampering — EXIF tampering detection with risk scoring (`app/forensics/tamper_detection.py`)
+- [x] Fine-tuning UI — Train on user-labelled images with promotion + backup (`app/ai_detection/finetune.py`, `app/ui/finetune_page.py`)
+- [x] Resumable scans — Atomic checkpoints, resume support, idempotent rescans (`app/core/checkpoint.py`)
+- [x] Webhooks — Opt-in signed metadata-only events with retry/backoff (`app/core/notifications.py`)
+- [x] Metadata sync — Opt-in pixels-free inventory export/push (`app/core/metadata_sync.py`)
+- [x] Automation page — Watch mode, webhook testing, metadata sync UI (`app/ui/automation_page.py`)
 
 ---
 

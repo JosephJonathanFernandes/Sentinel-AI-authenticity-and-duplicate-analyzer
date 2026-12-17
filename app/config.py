@@ -78,6 +78,20 @@ class Settings(BaseSettings):
     # ---- Management ----
     default_quarantine: bool = True       # quarantine instead of delete by default
 
+    # ---- Webhooks (opt-in; disabled by default, metadata only) ----
+    webhook_enabled: bool = False
+    webhook_url: str = ""
+    webhook_secret: str = ""              # optional HMAC-SHA256 signing key
+    webhook_timeout: float = 5.0
+    webhook_max_attempts: int = 3
+
+    # ---- Metadata sync (opt-in; never uploads image pixels) ----
+    metadata_sync_dir: str = ""           # e.g. a OneDrive/network folder
+    metadata_sync_url: str = ""           # or an HTTP endpoint
+    metadata_sync_token: str = ""         # bearer token for HTTP endpoints
+    metadata_sync_include_paths: bool = False
+    metadata_sync_include_hashes: bool = True
+
     model_config = {"env_prefix": "SENTINEL_"}
 
 

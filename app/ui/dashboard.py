@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from sentinel.app.config import DATABASE_PATH
 from .common import init_session_state
 from .scan_page import render_scan_page
 from .duplicate_page import render_duplicate_page
@@ -15,6 +16,8 @@ from .ai_detection_page import render_ai_detection_page
 from .forensic_page import render_forensic_page
 from .reports_page import render_reports_page
 from .settings_page import render_settings_page
+from .finetune_page import render_finetune_page
+from .automation_page import render_automation_page
 
 
 def render_overview_page() -> None:
@@ -97,6 +100,8 @@ PAGES = {
     "Near Duplicates": render_duplicate_page,
     "AI Image Detection": render_ai_detection_page,
     "Image Forensics": render_forensic_page,
+    "Fine-Tuning": render_finetune_page,
+    "Automation": render_automation_page,
     "Reports": render_reports_page,
     "Settings": render_settings_page,
 }
@@ -144,7 +149,7 @@ def main() -> None:
     )
 
     st.sidebar.divider()
-    st.sidebar.caption("Local-first · CPU-only · No cloud uploads")
+    st.sidebar.caption("Local-first · CPU-only · No image uploads")
     st.sidebar.caption(f"Database: {DATABASE_PATH.name}")
 
     # Route to the selected page

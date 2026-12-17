@@ -53,12 +53,12 @@ class Image(Base):
     dhash: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     ahash: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime, default=lambda: datetime.datetime.now(datetime.UTC), nullable=False
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )
     updated_at: Mapped[datetime.datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.datetime.now(datetime.UTC),
-        onupdate=lambda: datetime.datetime.now(datetime.UTC),
+        default=lambda: datetime.datetime.now(datetime.timezone.utc),
+        onupdate=lambda: datetime.datetime.now(datetime.timezone.utc),
         nullable=False,
     )
     scanned_at: Mapped[Optional[datetime.datetime]] = mapped_column(
@@ -132,7 +132,7 @@ class ExactDuplicateGroup(Base):
     total_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     redundant_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime, default=lambda: datetime.datetime.now(datetime.UTC), nullable=False
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )
 
     members: Mapped[list["ExactDuplicateMember"]] = relationship(
@@ -186,7 +186,7 @@ class NearDuplicateEdge(Base):
     hamming_distance: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     method: Mapped[str] = mapped_column(String(64), nullable=False)  # e.g. "phash", "orb", "combined"
     created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime, default=lambda: datetime.datetime.now(datetime.UTC), nullable=False
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )
 
     image_a: Mapped["Image"] = relationship(
@@ -216,7 +216,7 @@ class AIDetectionResult(Base):
     features_used: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON string
     explanation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime, default=lambda: datetime.datetime.now(datetime.UTC), nullable=False
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )
 
     image: Mapped["Image"] = relationship("Image", back_populates="ai_result")
@@ -237,7 +237,7 @@ class ForensicResult(Base):
     compression_estimate: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     feature_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON string
     created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime, default=lambda: datetime.datetime.now(datetime.UTC), nullable=False
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )
 
     image: Mapped["Image"] = relationship("Image", back_populates="forensic")
@@ -257,7 +257,7 @@ class ScanHistory(Base):
     near_dup_pairs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     potential_savings_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     started_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime, default=lambda: datetime.datetime.now(datetime.UTC), nullable=False
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )
     completed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="running", nullable=False)
@@ -278,5 +278,5 @@ class UserAction(Base):
     destination_path: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime, default=lambda: datetime.datetime.now(datetime.UTC), nullable=False
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )

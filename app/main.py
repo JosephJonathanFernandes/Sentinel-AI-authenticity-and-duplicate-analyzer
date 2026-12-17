@@ -11,16 +11,23 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+import datetime
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .config import settings, DATABASE_PATH
+from .config import DATABASE_PATH
 from .database.database import create_engine_for, init_db, get_session
 from .database import repository as repo
 from .core.scanner import Scanner
 from .core.image_loader import get_basic_info
+from .core.checkpoint import CheckpointStore, new_checkpoint
+from .core.notifications import WebhookNotifier, scan_completed_payload
+from .core.metadata_sync import (
+    MetadataSyncClient,
+    MetadataSyncConfig,
+    build_snapshot,
+)
 from .duplicate_detection.exact_hash import ExactDuplicateEngine
 from .duplicate_detection.similarity_engine import SimilarityEngine
 
@@ -57,6 +64,7 @@ def _get_engine():
 # ---------------------------------------------------------------------------
 class ScanRequest(BaseModel):
     directory: str
+    resume: bool = True
 
 
 class ScanResponse(BaseModel):
@@ -67,6 +75,12 @@ class ScanResponse(BaseModel):
     exact_groups: int
     near_duplicate_pairs: int
     potential_savings_bytes: int
+
+
+class MetadataSyncRequest(BaseModel):
+    destination: str = ""
+    include_paths: bool = False
+    include_hashes: bool = True
 
 
 class DuplicateGroupOut(BaseModel):
@@ -109,10 +123,14 @@ def scan_images(request: ScanRequest):
     if not directory.exists() or not directory.is_dir():
         raise HTTPException(status_code=400, detail=f"Invalid directory: {directory}")
 
-    import uuid as _uuid
-    scan_id = str(_uuid.uuid4())
-
     engine = _get_engine()
+    store = CheckpointStore()
+    checkpoint = store.find_resumable(directory) if request.resume else None
+    if checkpoint is None:
+        checkpoint = new_checkpoint(directory)
+    scan_id = checkpoint.scan_id
+    processed = checkpoint.valid_images
+
     with get_session(engine) as session:
         history = repo.create_scan_history(
             session,
@@ -125,41 +143,51 @@ def scan_images(request: ScanRequest):
 
         scanner = Scanner()
         found = 0
-        processed = 0
-        exact_engine = ExactDuplicateEngine(session)
-        sim_engine = SimilarityEngine(session)
 
         try:
-            for batch in scanner.batch_paths(directory, settings.batch_size):
-                for path in batch:
-                    found += 1
-                    info = get_basic_info(path)
-                    if info["is_corrupted"]:
-                        continue
+            paths = list(scanner.discover(directory))
+            total = len(paths)
+            checkpoint.total = total
 
-                    image = repo.create_image(
-                        session,
-                        {
-                            "path": info["path"],
-                            "file_name": info["file_name"],
-                            "directory": info["directory"],
-                            "extension": info["extension"],
-                            "size_bytes": info["size_bytes"],
-                            "width": info["width"],
-                            "height": info["height"],
-                            "color_mode": info["mode"],
-                            "format": info["format"],
-                            "scanned_at": __import__("datetime").datetime.utcnow(),
-                        },
-                    )
-                    processed += 1
+            for index, path in enumerate(paths, start=1):
+                found += 1
+                if checkpoint.is_processed(path):
+                    continue
 
-                # Commit incrementally so a crash doesn't lose everything.
-                session.commit()
+                info = get_basic_info(path)
+                checkpoint.mark_processed(path)
+                if info["is_corrupted"]:
+                    continue
+
+                repo.upsert_image(
+                    session,
+                    {
+                        "path": info["path"],
+                        "file_name": info["file_name"],
+                        "directory": info["directory"],
+                        "extension": info["extension"],
+                        "size_bytes": info["size_bytes"],
+                        "width": info["width"],
+                        "height": info["height"],
+                        "color_mode": info["mode"],
+                        "format": info["format"],
+                        "scanned_at": datetime.datetime.now(datetime.timezone.utc),
+                    },
+                )
+                processed += 1
+                checkpoint.valid_images = processed
+
+                # Commit and checkpoint incrementally so a crash is resumable.
+                if index % 250 == 0 or index == total:
+                    session.commit()
+                    store.save(checkpoint)
+
+            session.commit()
+            store.save(checkpoint)
 
             # Run exact duplicate detection over everything just scanned.
-            exact_groups = exact_engine.build_groups()
-            near_pairs = sim_engine.find_near_duplicates()
+            exact_groups = ExactDuplicateEngine(session).build_groups()
+            near_pairs = SimilarityEngine(session).find_near_duplicates()
 
             savings = sum(g.redundant_size_bytes for g in exact_groups)
 
@@ -172,17 +200,54 @@ def scan_images(request: ScanRequest):
                     "exact_groups": len(exact_groups),
                     "near_dup_pairs": len(near_pairs),
                     "potential_savings_bytes": savings,
-                    "completed_at": __import__("datetime").datetime.utcnow(),
+                    "completed_at": datetime.datetime.now(datetime.timezone.utc),
                     "status": "completed",
                 },
             )
             session.commit()
+
+            checkpoint.status = "completed"
+            checkpoint.valid_images = processed
+            store.save(checkpoint)
+            store.cleanup_completed(keep=5)
         except Exception as exc:  # pragma: no cover - safety net
-            repo.update_scan_history(
-                session, history, {"status": "failed", "error_message": str(exc)}
-            )
-            session.commit()
+            try:
+                checkpoint.status = "interrupted"
+                store.save(checkpoint)
+            except OSError:
+                pass
+            # Record the failure in a fresh session: the original transaction
+            # is rolled back when the context manager exits.
+            try:
+                with get_session(engine) as err_session:
+                    repo.create_scan_history(
+                        err_session,
+                        {
+                            "scan_id": scan_id,
+                            "directory": str(directory),
+                            "status": "failed",
+                            "error_message": str(exc),
+                        },
+                    )
+                    err_session.commit()
+            except Exception:
+                pass
             raise HTTPException(status_code=500, detail=str(exc))
+
+    notifier = WebhookNotifier()
+    if notifier.is_configured:
+        notifier.send_async(
+            "scan_completed",
+            scan_completed_payload(
+                scan_id=scan_id,
+                directory=str(directory),
+                images_found=found,
+                images_processed=processed,
+                exact_groups=len(exact_groups),
+                near_duplicate_pairs=len(near_pairs),
+                potential_savings_bytes=savings,
+            ),
+        )
 
     return ScanResponse(
         scan_id=scan_id,
@@ -302,3 +367,90 @@ def list_images(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, g
             }
             for i in images
         ]
+
+
+# ---------------------------------------------------------------------------
+# Automation: metadata sync + webhooks + checkpoints
+# ---------------------------------------------------------------------------
+@app.get("/metadata/snapshot")
+def metadata_snapshot(
+    include_paths: bool = False,
+    include_hashes: bool = True,
+    max_images: Optional[int] = Query(None, ge=0),
+):
+    """Return a metadata-only inventory snapshot (never image bytes)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        snapshot = build_snapshot(
+            session,
+            include_paths=include_paths,
+            include_hashes=include_hashes,
+            max_images=max_images,
+        )
+    return snapshot.to_dict()
+
+
+@app.post("/metadata/sync")
+def metadata_sync(request: MetadataSyncRequest):
+    """Export the metadata snapshot to a folder or HTTP endpoint."""
+    if not request.destination:
+        raise HTTPException(status_code=400, detail="A destination is required")
+
+    engine = _get_engine()
+    with get_session(engine) as session:
+        snapshot = build_snapshot(
+            session,
+            include_paths=request.include_paths,
+            include_hashes=request.include_hashes,
+        )
+
+    client = MetadataSyncClient(
+        MetadataSyncConfig(
+            destination_dir=request.destination,
+            endpoint_url=request.destination,
+            include_paths=request.include_paths,
+            include_hashes=request.include_hashes,
+        )
+    )
+    result = client.sync(snapshot, destination=request.destination)
+    return {
+        "success": result.success,
+        "destination": result.destination,
+        "bytes_written": result.bytes_written,
+        "checksum": result.checksum,
+        "status_code": result.status_code,
+        "error": result.error,
+    }
+
+
+@app.post("/notifications/test")
+def notifications_test():
+    """Send a test webhook using the configured environment settings."""
+    result = WebhookNotifier().send_test()
+    return {
+        "success": result.success,
+        "attempts": result.attempts,
+        "status_code": result.status_code,
+        "error": result.error,
+        "skipped": result.skipped,
+        "delivery_id": result.delivery_id,
+    }
+
+
+@app.get("/automation/checkpoints")
+def automation_checkpoints():
+    """List saved scan checkpoints (paths and counts only)."""
+    store = CheckpointStore()
+    return [
+        {
+            "scan_id": checkpoint.scan_id,
+            "directory": checkpoint.directory,
+            "status": checkpoint.status,
+            "total": checkpoint.total,
+            "processed": checkpoint.processed_count,
+            "valid_images": checkpoint.valid_images,
+            "progress": round(checkpoint.progress_fraction, 4),
+            "updated_at": checkpoint.updated_at,
+        }
+        for checkpoint in store.list_checkpoints()
+    ]

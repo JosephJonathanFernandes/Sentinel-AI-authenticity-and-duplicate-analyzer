@@ -17,10 +17,9 @@ import time
 import threading
 
 from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler, FileCreatedEvent, FileModifiedEvent
+from watchdog.events import FileSystemEventHandler
 
-from .image_loader import is_supported_extension, ImageLoadError, load_image, close_image
-from .scanner import Scanner
+from .image_loader import is_supported_extension
 
 
 @dataclass
@@ -43,6 +42,10 @@ class WatchState:
     events_lock: threading.Lock = field(default_factory=threading.Lock)
     watch_dirs: list[Path] = field(default_factory=list)
     last_processed: float = 0.0
+    total_detected: int = 0
+    processed_batches: int = 0
+    recent_paths: list[str] = field(default_factory=list)
+    last_batch_at: Optional[float] = None
 
 
 class ImageEventHandler(FileSystemEventHandler):
@@ -79,16 +82,39 @@ class WatchManager:
         self.batch_size = batch_size
         self.state = WatchState()
         self._on_new_images: Optional[Callable[[list[Path]], None]] = None
+        self._handler: Optional[ImageEventHandler] = None
 
     def set_on_new_images(self, callback: Callable[[list[Path]], None]) -> None:
         """Register a callback invoked when a batch of new images is ready."""
         self._on_new_images = callback
 
+    def record_batch(self, paths: list[Path]) -> None:
+        """Record a processed batch for UI statistics (thread-safe)."""
+        with self.state.events_lock:
+            self.state.processed_batches += 1
+            self.state.total_detected += len(paths)
+            self.state.recent_paths.extend(str(p) for p in paths)
+            # Keep only the most recent entries to bound memory.
+            if len(self.state.recent_paths) > 50:
+                self.state.recent_paths = self.state.recent_paths[-50:]
+            self.state.last_batch_at = time.time()
+
     def add_watch(self, directory: Path | str) -> None:
-        """Add a directory to watch."""
+        """Add a directory to watch.
+
+        If the watcher is already running, the directory is scheduled
+        immediately; otherwise it is picked up by :meth:`start`.
+        """
         d = Path(directory)
         if d not in self.state.watch_dirs:
             self.state.watch_dirs.append(d)
+            if (
+                self.state.running
+                and self.state.observer is not None
+                and self._handler is not None
+                and d.exists()
+            ):
+                self.state.observer.schedule(self._handler, str(d), recursive=True)
 
     def remove_watch(self, directory: Path | str) -> None:
         """Remove a directory from watching."""
@@ -104,6 +130,7 @@ class WatchManager:
         self.state.running = True
         observer = Observer()
         handler = ImageEventHandler(self._on_event)
+        self._handler = handler
 
         for d in self.state.watch_dirs:
             if d.exists():
@@ -124,6 +151,7 @@ class WatchManager:
             self.state.observer.stop()
             self.state.observer.join()
             self.state.observer = None
+        self._handler = None
 
     def _on_event(self, event: WatchEvent) -> None:
         """Called by the watchdog handler when a file event occurs."""
@@ -162,17 +190,27 @@ class WatchManager:
             with self.state.events_lock:
                 self.state.events.extend(still_pending)
 
-            if ready and self._on_new_images:
+            if ready:
                 # Deduplicate and limit batch size
                 unique_paths = list(dict.fromkeys(ready))[: self.batch_size]
-                self._on_new_images(unique_paths)
+                self.record_batch(unique_paths)
+                if self._on_new_images:
+                    self._on_new_images(unique_paths)
 
     def get_stats(self) -> dict:
         """Return watcher statistics for UI display."""
         with self.state.events_lock:
             pending = len(self.state.events)
+            recent = list(self.state.recent_paths)
+            detected = self.state.total_detected
+            batches = self.state.processed_batches
+            last_batch_at = self.state.last_batch_at
         return {
             "running": self.state.running,
             "watch_dirs": [str(d) for d in self.state.watch_dirs],
             "pending_events": pending,
+            "total_detected": detected,
+            "processed_batches": batches,
+            "recent_paths": recent,
+            "last_batch_at": last_batch_at,
         }

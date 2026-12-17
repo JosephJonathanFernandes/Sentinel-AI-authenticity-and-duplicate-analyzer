@@ -41,11 +41,14 @@ htmlcov/
 *.sqlite3
 sentinel/models/*.pt
 sentinel/models/*.pth
+sentinel/models/backups/
 sentinel/datasets/*
 sentinel/sample_images/*
 sentinel/reports/*.csv
 sentinel/reports/*.json
 sentinel/reports/*.pdf
+.scan_state/
+sentinel-metadata-*.json
 
 # Local config
 .env

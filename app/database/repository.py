@@ -30,6 +30,19 @@ def create_image(session: Session, image_data: dict) -> models.Image:
     return image
 
 
+def upsert_image(session: Session, image_data: dict) -> models.Image:
+    """Create an image row or update the existing one with the same path.
+
+    Rescans and resumed scans revisit files that are already indexed; using a
+    plain ``create_image`` would violate the unique path constraint.
+    """
+    existing = get_image_by_path(session, image_data["path"])
+    if existing is None:
+        return create_image(session, image_data)
+    updates = {key: value for key, value in image_data.items() if key != "path"}
+    return update_image(session, existing, updates)
+
+
 def update_image(session: Session, image: models.Image, updates: dict) -> models.Image:
     for key, value in updates.items():
         setattr(image, key, value)
