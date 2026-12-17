@@ -82,7 +82,7 @@ def get_exact_groups(session: Session):
         select(models.ExactDuplicateGroup)
         .options(joinedload(models.ExactDuplicateGroup.members).joinedload(models.ExactDuplicateMember.image))
         .order_by(models.ExactDuplicateGroup.id.desc())
-    ).scalars().all()
+    ).unique().scalars().all()
 
 
 def create_exact_group(

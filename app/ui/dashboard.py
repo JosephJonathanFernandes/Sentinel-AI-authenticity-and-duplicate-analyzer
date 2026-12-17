@@ -18,6 +18,8 @@ from .reports_page import render_reports_page
 from .settings_page import render_settings_page
 from .finetune_page import render_finetune_page
 from .automation_page import render_automation_page
+from .inspector_page import render_inspector_page
+from .cleanup_page import render_cleanup_page
 
 
 def render_overview_page() -> None:
@@ -96,10 +98,12 @@ def render_overview_page() -> None:
 PAGES = {
     "Overview": render_overview_page,
     "Scan Images": render_scan_page,
+    "Image Inspector": render_inspector_page,
     "Exact Duplicates": render_duplicate_page,
     "Near Duplicates": render_duplicate_page,
     "AI Image Detection": render_ai_detection_page,
     "Image Forensics": render_forensic_page,
+    "Bulk Cleanup": render_cleanup_page,
     "Fine-Tuning": render_finetune_page,
     "Automation": render_automation_page,
     "Reports": render_reports_page,

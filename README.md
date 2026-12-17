@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 # 🛡️ Sentinel
 
@@ -94,7 +94,10 @@ Sentinel includes tools for rigorous evaluation:
 | **AI-Generated Detection** | Lightweight CNN (~0.5M params), explicit "uncertain" confidence band, accuracy/precision/recall/F1/ROC-AUC metrics, Grad-CAM explainability heatmaps |
 | **Smart Retention** | Per-group recommendation scoring (resolution, file size, metadata, sharpness) with human-readable explanations |
 | **Safe Management** | Quarantine-by-default, explicit confirmation for permanent deletion, restore from quarantine, full audit logging |
-| **Interactive Dashboard** | Dark-themed Streamlit UI with 10 sections: Overview, Scan, Exact Duplicates, Near Duplicates, AI Detection, Forensics, Fine-Tuning, Automation, Reports, Settings |
+| **Image Inspector** | Search indexed images by text, type, AI label/confidence, size, duplicates or corruption, then review one unified evidence bundle: AI result, forensics, duplicate membership, metadata tampering, audit history |
+| **Bulk Cleanup** | Dry-run plan for exact duplicates, near-duplicate copies, and corrupted files; protected keepers; quarantine-only execution with explicit confirmation and per-file audit entries |
+| **Backup & Restore** | SQLite online-API backups with SHA-256 sidecar checksums and integrity checks; verified restore refuses tampered backups and always creates a pre-restore safety backup |
+| **Interactive Dashboard** | Dark-themed Streamlit UI with 12 sections: Overview, Scan, Image Inspector, Exact/Near Duplicates, AI Detection, Forensics, Bulk Cleanup, Fine-Tuning, Automation, Reports, Settings |
 | **Fine-Tuning UI** | Train the detector on your own labelled images (real/ + fake/), class-balanced loss, validation metrics, one-click promotion with automatic backup |
 | **Resumable Scans** | Atomic JSON checkpoints saved during indexing; interrupted scans resume without re-processing finished files; idempotent rescans |
 | **Image Forensics** | EXIF/metadata extraction, tampering detection (editing software, timestamp inconsistencies, future dates), FFT/DCT frequency analysis, noise-residual analysis, composite anomaly score |
@@ -118,18 +121,18 @@ sentinel/
 ├── app/
 │   ├── main.py              # FastAPI application & REST endpoints
 │   ├── config.py            # Centralized settings & logging
-│   ├── core/                # Scanner, image loader, file manager, watch mode, checkpoints, webhooks, metadata sync
+│   ├── core/                # Scanner, image loader, file manager, watch mode, checkpoints, webhooks, metadata sync, search, backups
 │   ├── database/            # SQLAlchemy models, session, repository
 │   ├── duplicate_detection/ # SHA-256, pHash/dHash/aHash, ORB, similarity engine, diff viewer
 │   ├── ai_detection/        # Dataset, preprocessing, CNN, training, inference, explainability, fine-tuning
 │   ├── forensics/           # Metadata, FFT/DCT, noise, tamper detection, forensic engine
-│   ├── management/          # Recommendations, quarantine, safe deletion
+│   ├── management/          # Recommendations, quarantine, safe deletion, bulk cleanup planner
 │   ├── reports/             # PDF report generation
-│   └── ui/                  # Streamlit dashboard pages (10 sections)
+│   └── ui/                  # Streamlit dashboard pages (12 sections)
 ├── train_ai.py              # CLI model training entrypoint
 ├── benchmark.py             # CPU performance benchmark
 ├── demo.py                  # End-to-end demonstration
-└── tests/                   # 151 unit & API tests
+└── tests/                   # 173 unit, API & UI tests
 ```
 
 **Design principles:**
@@ -185,7 +188,7 @@ different Python version and a package lacks a wheel, fall back to
 ```powershell
 # From the sentinel/ folder
 
-# Run the full test suite (151 tests)
+# Run the full test suite (173 tests)
 python -m pytest tests/ -v
 
 # Launch the Streamlit dashboard
@@ -280,20 +283,86 @@ plus `sentinel-metadata-latest.json`, each carrying a SHA-256 checksum.
 
 ## 🖥️ Dashboard Walkthrough
 
-The Streamlit dashboard provides 10 navigation sections:
+The Streamlit dashboard provides 12 navigation sections:
 
 | Section | Purpose |
 |---------|---------|
 | **Overview** | Summary cards: total images, exact groups, near-duplicate pairs, storage savings, AI classification counts |
 | **Scan Images** | Select a folder, run the scan with progress bar, resume interrupted scans from checkpoints, view indexing and detection results |
+| **Image Inspector** | Search indexed images by text, type, AI label/confidence, size, duplicates or corruption; inspect one unified evidence bundle and quarantine a single file |
 | **Exact Duplicates** | Side-by-side previews of byte-identical groups, primary-copy recommendation, quarantine/delete |
 | **Near Duplicates** | Visually similar pairs with similarity scores, matching method, Hamming distance |
 | **AI Image Detection** | Model status, classification results table, single-image inference with uncertain band, Grad-CAM heatmaps |
 | **Image Forensics** | Per-image metadata, FFT/DCT frequency features, noise-residual analysis, composite anomaly score |
+| **Bulk Cleanup** | Dry-run cleanup plan for exact/near duplicates and corrupted files; quarantine-only execution after explicit confirmation |
 | **Fine-Tuning** | Label-folder preview with class balance, CPU fine-tuning settings, validation metrics, promote-to-active with backup |
 | **Automation** | Watch mode (folder monitoring), webhook test delivery, metadata-only sync preview/export/push |
 | **Reports** | CSV, JSON, and PDF report generation with download buttons |
-| **Settings** | Configuration paths, detection thresholds, quarantine file management |
+| **Settings** | Configuration paths, detection thresholds, quarantine file management, database backups and verified restore |
+
+### Image Inspector workflow
+
+1. Open **Image Inspector** and narrow the index with the search filters
+   (name/path text, extension, AI label including `unclassified`, minimum
+   confidence, size band, directory prefix, duplicates-only, corrupted-only).
+2. Sort by file name, size, extension, AI confidence, or indexing date, and
+   page through results.
+3. Pick an image to review its evidence tabs:
+   - **AI detection** — label, confidence, model version and explanation.
+     An `uncertain` label is shown as inconclusive, never as proof.
+   - **Forensics** — FFT/DCT energy ratios, noise-residual std, and
+     compression estimate.
+   - **Duplicates** — exact-duplicate group membership and near-duplicate
+     pairs with similarity scores, method, and Hamming distance.
+   - **Metadata & tampering** — live EXIF extraction, tampering signals and
+     stored metadata fields.
+   - **Audit history** — every management action recorded for the image.
+4. To remove a single file, tick the confirmation checkbox and click
+   **Quarantine file**. The move is logged to `user_actions`.
+
+### Safe bulk cleanup
+
+**Bulk Cleanup** proposes files to quarantine; it never deletes:
+
+- **Exact duplicates** — the recommendation engine scores each group member
+  (resolution, file size, metadata, sharpness). The highest-scoring copy is
+  protected as the keeper; only the other existing copies are proposed.
+- **Near duplicates** — for every near-duplicate pair, the higher-ranked
+  image is protected. A copy that is the recommended keeper in *any* pair
+  is never proposed, even if it loses in another pair.
+- **Corrupted files** — indexed rows flagged `is_corrupted` whose files still
+  exist on disk.
+
+Pipeline:
+
+1. Choose the scope(s) and click **Build cleanup plan (dry run)**. The plan
+   shows file, type, size, keeper, and reason, with no filesystem changes.
+2. Optionally click **Simulate execution** for a second dry run.
+3. Tick the confirmation checkbox and click **Quarantine selected files**.
+   Files move to `quarantine/` (restorable from Settings), and each move is
+   written to `user_actions` (`bulk_quarantine` per file plus a `bulk_cleanup`
+   summary).
+4. Missing files at execution time are skipped safely. Re-planning after a
+   run proposes nothing for the already-handled groups.
+
+### Database backup & restore
+
+Database backups live in `backups/database/` and are managed from **Settings**:
+
+- **Create backup now** (optional label) takes a consistent snapshot using
+  the SQLite online backup API, computes a SHA-256 checksum, runs
+  `PRAGMA integrity_check`, and writes a `.db` file plus a `.json` checksum
+  sidecar.
+- **List** shows size, integrity, checksum, and verification state; every
+  listing re-hashes and re-checks the backup.
+- **Restore** requires selecting a verified backup and ticking the
+  confirmation checkbox. Before replacing the live database, Sentinel
+  creates a `pre-restore` safety backup. Tampered backups (checksum or
+  integrity failure) are refused and the live database is left untouched.
+- **Delete** removes a backup file and its sidecar after confirmation.
+
+Image files themselves are never stored in the database, so backups contain
+only index metadata and audit history.
 
 ### Resumable scans
 
@@ -330,6 +399,10 @@ Scanning is checkpointed automatically:
 - Files are **quarantined by default**, never permanently deleted without explicit action.
 - Permanent deletion requires a confirmation dialog.
 - All destructive actions are logged to the `user_actions` table in SQLite.
+- Bulk cleanup is **quarantine-only** and requires an explicit confirmation
+  checkbox (or `confirm=true` via the API); recommended keepers are protected.
+- Database restore only accepts verified backups and creates a pre-restore
+  safety backup before replacing the live index.
 - Webhooks are disabled unless explicitly configured and never include image
   pixels; absolute paths are redacted by default.
 - Metadata sync snapshots contain **no image data** and are only written when
@@ -352,6 +425,13 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 | `/duplicates/near` | GET | List near-duplicate pairs |
 | `/dashboard/summary` | GET | Aggregate dashboard metrics |
 | `/images` | GET | List indexed images |
+| `/images/search` | GET | Filtered, sorted, paginated search (`q`, `extension`, `ai_label`, `min_confidence`, `max_confidence`, `min_size`, `max_size`, `directory`, `corrupted_only`, `duplicates_only`, `sort_by`, `descending`, `limit`, `offset`) |
+| `/images/{image_id}/evidence` | GET | Unified evidence bundle for one image (AI result, forensics, metadata, exact/near duplicates, audit trail) |
+| `/cleanup/plan` | GET | Dry-run cleanup plan (`scope=exact\|near\|corrupted\|all`); no files moved |
+| `/cleanup/execute` | POST | Execute cleanup (`scope`, `confirm`, `dry_run`). Quarantine only; requires `confirm=true` when `dry_run=false` |
+| `/backups` | GET | List database backups with verification status |
+| `/backups` | POST | Create a verified backup (`label` optional) |
+| `/backups/restore` | POST | Restore a verified backup (`path`, `confirm`) with a pre-restore safety backup |
 | `/automation/checkpoints` | GET | List saved scan checkpoints and progress |
 | `/metadata/snapshot` | GET | Return a metadata-only inventory snapshot (no image bytes) |
 | `/metadata/sync` | POST | Export a snapshot to a folder or HTTP endpoint |
@@ -367,6 +447,26 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/scan `
 
 Invoke-RestMethod http://127.0.0.1:8000/automation/checkpoints
 Invoke-RestMethod http://127.0.0.1:8000/metadata/snapshot
+
+# Search the index and inspect evidence for image #1
+Invoke-RestMethod "http://127.0.0.1:8000/images/search?q=vacation&ai_label=uncertain&sort_by=confidence&descending=true"
+Invoke-RestMethod http://127.0.0.1:8000/images/1/evidence
+
+# Safe cleanup: plan, simulate, then quarantine after explicit confirmation
+Invoke-RestMethod "http://127.0.0.1:8000/cleanup/plan?scope=exact"
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/cleanup/execute `
+  -ContentType application/json `
+  -Body '{"scope": "exact", "dry_run": true, "confirm": false}'
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/cleanup/execute `
+  -ContentType application/json `
+  -Body '{"scope": "exact", "dry_run": false, "confirm": true}'
+
+# Backup, inspect, and (only when needed) restore with confirmation
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/backups?label=before-cleanup"
+Invoke-RestMethod http://127.0.0.1:8000/backups
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/backups/restore `
+  -ContentType application/json `
+  -Body '{"path": "C:\\...\\backups\\database\\sentinel-....db", "confirm": true}'
 ```
 
 ---
@@ -377,8 +477,13 @@ Invoke-RestMethod http://127.0.0.1:8000/metadata/snapshot
   uploaded to external servers or paid APIs.
 - **No silent deletion:** Files are quarantined, not deleted, by default.
 - **Explicit confirmation:** Permanent deletion requires user confirmation.
-- **Audit trail:** All destructive actions (quarantine, delete, restore) are
-  logged in the database.
+  Bulk cleanup is quarantine-only and refuses to run without explicit
+  confirmation; the recommended keeper of every duplicate group is protected.
+- **Verified restore:** Database restores only accept backups whose checksum
+  and SQLite integrity check pass, and always create a pre-restore safety
+  backup first.
+- **Audit trail:** All destructive actions (quarantine, delete, restore,
+  bulk cleanup) are logged in the database.
 - **No false certainty:** AI detection results are probabilistic. Low
   confidence yields an "uncertain" label — never a forced guess.
 - **Missing metadata ≠ AI-generated:** EXIF absence is treated as supporting
@@ -429,6 +534,12 @@ Invoke-RestMethod http://127.0.0.1:8000/metadata/snapshot
 - **Metadata sync and webhooks are metadata-only by design.** They cannot and
   do not transmit image pixels. Snapshots are JSON and can be verified with
   their SHA-256 checksum.
+- **Image search is filename/path text plus indexed metadata, not semantic
+  visual search.** Use duplicate detection or AI detection pages for visual
+  similarity and classification.
+- **Database backups cover the index, not your images.** Backups contain the
+  SQLite index and audit trail only; back up image folders and trained model
+  files separately if needed, and protect backup files like the database.
 
 ---
 
@@ -438,7 +549,7 @@ Invoke-RestMethod http://127.0.0.1:8000/metadata/snapshot
 python -m pytest tests/ -v
 ```
 
-**151 tests** covering:
+**173 tests** covering:
 
 - SHA-256 exact duplicates across directories
 - Resized, compressed, cropped, rotated near-duplicate detection
@@ -464,6 +575,12 @@ python -m pytest tests/ -v
 - Webhook envelope signing, path redaction, retries, client-error handling, async delivery
 - Metadata-only snapshots (no paths/hashes unless opted in), checksums, folder export, HTTP push
 - FastAPI scan resume, idempotent rescan, metadata snapshot/sync, webhook test, invalid-directory handling
+- Image search filters (text, extension, AI label/confidence, size, duplicates, corruption), sorting, pagination, and duplicate counts
+- Unified evidence bundle (AI result, forensics, metadata, exact/near duplicates, audit trail) and missing-image handling
+- Bulk cleanup dry-run planning, keeper protection across exact and near-duplicate groups, confirmation gate, quarantine execution, missing-file skipping, and audit logging
+- Database backup creation, checksum sidecars, integrity verification, tamper detection, confirmed restore with pre-restore safety backup, and backup deletion
+- API endpoints for search, evidence, cleanup plan/execute, and backup create/list/restore
+- Streamlit `AppTest` UI smoke test rendering Overview, Image Inspector, Bulk Cleanup (plan), and Settings (backup) without exceptions
 
 ---
 
@@ -505,6 +622,7 @@ sentinel/
 ├── quarantine/           # created at runtime
 ├── reports/              # created at runtime
 ├── .scan_state/          # created at runtime (resumable scan checkpoints)
+├── backups/database/     # created at runtime (verified SQLite backups)
 ├── app/
 │   ├── main.py           # FastAPI app + REST endpoints
 │   ├── config.py         # settings, paths, logging
@@ -516,7 +634,9 @@ sentinel/
 │   │   ├── checkpoint.py     # resumable scan checkpoints
 │   │   ├── http_utils.py     # JSON POST with retry/backoff
 │   │   ├── notifications.py  # signed metadata-only webhooks
-│   │   └── metadata_sync.py  # metadata-only snapshot export/push
+│   │   ├── metadata_sync.py  # metadata-only snapshot export/push
+│   │   ├── search.py         # image search + unified evidence bundle
+│   │   └── backup.py         # verified SQLite backup/restore
 │   ├── database/
 │   │   ├── models.py
 │   │   ├── database.py
@@ -548,6 +668,7 @@ sentinel/
 │   ├── management/
 │   │   ├── recommendations.py
 │   │   ├── quarantine.py
+│   │   ├── bulk.py           # quarantine-only bulk cleanup planner/executor
 │   │   └── deletion.py
 │   ├── reports/
 │   │   └── pdf_report.py
@@ -558,10 +679,12 @@ sentinel/
 │       ├── duplicate_page.py
 │       ├── ai_detection_page.py
 │       ├── forensic_page.py
+│       ├── inspector_page.py  # searchable image inspector + evidence tabs
 │       ├── finetune_page.py
 │       ├── automation_page.py
+│       ├── cleanup_page.py    # bulk cleanup plan/execute UI
 │       ├── reports_page.py
-│       └── settings_page.py
+│       └── settings_page.py   # paths, quarantine, backup & restore
 ├── models/               # trained AI models (runtime)
 ├── datasets/             # training datasets (runtime)
 ├── tests/
@@ -587,7 +710,12 @@ sentinel/
 │   ├── test_metadata_sync.py
 │   ├── test_finetune.py
 │   ├── test_repository_upsert.py
-│   └── test_api_scan.py
+│   ├── test_api_scan.py
+│   ├── test_search.py
+│   ├── test_bulk_cleanup.py
+│   ├── test_backup.py
+│   ├── test_api_workflow.py
+│   └── test_ui_smoke.py
 ├── sample_images/
 └── ...
 ```
@@ -620,7 +748,10 @@ sentinel/
 - [x] Resumable scans — Atomic checkpoints, resume support, idempotent rescans (`app/core/checkpoint.py`)
 - [x] Webhooks — Opt-in signed metadata-only events with retry/backoff (`app/core/notifications.py`)
 - [x] Metadata sync — Opt-in pixels-free inventory export/push (`app/core/metadata_sync.py`)
-- [x] Automation page — Watch mode, webhook testing, metadata sync UI (`app/ui/automation_page.py`)
+- [x] Automation page - Watch mode, webhook testing, metadata sync UI (`app/ui/automation_page.py`)
+- [x] Image Inspector - Searchable index with unified AI/forensic/duplicate/tamper/audit evidence (`app/core/search.py`, `app/ui/inspector_page.py`)
+- [x] Bulk Cleanup - Dry-run quarantine-only planner with keeper protection and confirmed execution (`app/management/bulk.py`, `app/ui/cleanup_page.py`)
+- [x] Backup & Restore - Checksummed SQLite backups, verified restore with pre-restore safety backup (`app/core/backup.py`, Settings page, `/backups` API)
 
 ---
 

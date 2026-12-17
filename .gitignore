@@ -48,6 +48,7 @@ sentinel/reports/*.csv
 sentinel/reports/*.json
 sentinel/reports/*.pdf
 .scan_state/
+backups/
 sentinel-metadata-*.json
 
 # Local config

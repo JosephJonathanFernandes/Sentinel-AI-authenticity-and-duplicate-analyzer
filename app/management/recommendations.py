@@ -21,11 +21,9 @@ from typing import Optional
 
 import cv2
 import numpy as np
-from PIL import Image
 
 from ..core.image_loader import load_image, close_image
 from ..database import models
-from ..database import repository as repo
 
 
 @dataclass
@@ -78,6 +76,19 @@ class RecommendationEngine:
     ) -> GroupRecommendation:
         """Rank two images in a near-duplicate pair."""
         return self._rank_images([image_a, image_b], None, "near_duplicate")
+
+    def rank_images(
+        self,
+        images: list[models.Image],
+        group_id: Optional[int] = None,
+        group_type: str = "custom",
+    ) -> GroupRecommendation:
+        """Public wrapper to rank an arbitrary set of related images.
+
+        Used by bulk cleanup planning, which filters out files that no longer
+        exist on disk before choosing a keeper.
+        """
+        return self._rank_images(list(images), group_id, group_type)
 
     def _rank_images(
         self,

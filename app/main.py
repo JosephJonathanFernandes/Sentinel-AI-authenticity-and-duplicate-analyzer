@@ -21,8 +21,11 @@ from .database.database import create_engine_for, init_db, get_session
 from .database import repository as repo
 from .core.scanner import Scanner
 from .core.image_loader import get_basic_info
+from .core.backup import BackupError, DatabaseBackupManager
 from .core.checkpoint import CheckpointStore, new_checkpoint
 from .core.notifications import WebhookNotifier, scan_completed_payload
+from .core.search import ImageSearchFilters, get_image_evidence, search_images
+from .management.bulk import BulkCleanupPlanner, execute_plan
 from .core.metadata_sync import (
     MetadataSyncClient,
     MetadataSyncConfig,
@@ -81,6 +84,17 @@ class MetadataSyncRequest(BaseModel):
     destination: str = ""
     include_paths: bool = False
     include_hashes: bool = True
+
+
+class CleanupExecuteRequest(BaseModel):
+    scope: str = "all"
+    confirm: bool = False
+    dry_run: bool = True
+
+
+class BackupRestoreRequest(BaseModel):
+    path: str
+    confirm: bool = False
 
 
 class DuplicateGroupOut(BaseModel):
@@ -454,3 +468,239 @@ def automation_checkpoints():
         }
         for checkpoint in store.list_checkpoints()
     ]
+
+
+# ---------------------------------------------------------------------------
+# Image Inspector: search + unified evidence
+# ---------------------------------------------------------------------------
+@app.get("/images/search")
+def search_images_endpoint(
+    q: str = "",
+    extension: list[str] = Query(default=[]),
+    ai_label: Optional[str] = None,
+    min_confidence: Optional[float] = Query(None, ge=0.0, le=1.0),
+    max_confidence: Optional[float] = Query(None, ge=0.0, le=1.0),
+    min_size: Optional[int] = Query(None, ge=0),
+    max_size: Optional[int] = Query(None, ge=0),
+    directory: str = "",
+    corrupted_only: bool = False,
+    duplicates_only: bool = False,
+    sort_by: str = "file_name",
+    descending: bool = False,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """Search indexed images with filters, sorting, and pagination."""
+    engine = _get_engine()
+    filters = ImageSearchFilters(
+        query=q,
+        extensions=tuple(extension),
+        ai_label=ai_label,
+        min_confidence=min_confidence,
+        max_confidence=max_confidence,
+        min_size_bytes=min_size,
+        max_size_bytes=max_size,
+        directory=directory,
+        corrupted_only=corrupted_only,
+        duplicates_only=duplicates_only,
+    )
+    with get_session(engine) as session:
+        results = search_images(
+            session,
+            filters,
+            sort_by=sort_by,
+            descending=descending,
+            limit=limit,
+            offset=offset,
+        )
+        rows = [row.as_dict() for row in results.rows]
+    return {
+        "total": results.total,
+        "limit": results.limit,
+        "offset": results.offset,
+        "has_more": results.has_more,
+        "rows": rows,
+    }
+
+
+@app.get("/images/{image_id}/evidence")
+def image_evidence(image_id: int):
+    """Return the full evidence bundle for one indexed image."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        evidence = get_image_evidence(session, image_id)
+        if evidence is None:
+            raise HTTPException(status_code=404, detail="Image not found")
+
+        image = evidence.image
+        ai = evidence.ai_result
+        forensic = evidence.forensic
+        return {
+            "image": {
+                "id": image.id,
+                "path": image.path,
+                "file_name": image.file_name,
+                "directory": image.directory,
+                "extension": image.extension,
+                "size_bytes": image.size_bytes,
+                "width": image.width,
+                "height": image.height,
+                "format": image.format,
+                "sha256": image.sha256,
+                "is_corrupted": image.is_corrupted,
+            },
+            "file_exists": evidence.file_exists,
+            "ai_result": (
+                {
+                    "label": ai.label,
+                    "confidence": ai.confidence,
+                    "model_version": ai.model_version,
+                    "explanation": ai.explanation,
+                }
+                if ai is not None
+                else None
+            ),
+            "forensic": (
+                {
+                    "fft_energy_ratio": forensic.fft_energy_ratio,
+                    "dct_energy_ratio": forensic.dct_energy_ratio,
+                    "noise_residual_std": forensic.noise_residual_std,
+                    "compression_estimate": forensic.compression_estimate,
+                }
+                if forensic is not None
+                else None
+            ),
+            "metadata": [
+                {
+                    "camera_make": meta.camera_make,
+                    "camera_model": meta.camera_model,
+                    "software": meta.software,
+                    "date_time": meta.date_time,
+                    "date_time_original": meta.date_time_original,
+                    "metadata_complete": meta.metadata_complete,
+                    "suspicious": meta.suspicious,
+                    "suspicious_reason": meta.suspicious_reason,
+                }
+                for meta in evidence.metadata_rows
+            ],
+            "exact_duplicate_count": evidence.exact_duplicate_count,
+            "exact_groups": [
+                {
+                    "group_id": group.id,
+                    "sha256": group.sha256,
+                    "file_count": group.file_count,
+                    "total_size_bytes": group.total_size_bytes,
+                    "redundant_size_bytes": group.redundant_size_bytes,
+                    "members": [
+                        {
+                            "image_id": member.image_id,
+                            "file_name": member.image.file_name,
+                            "path": member.image.path,
+                            "is_primary": member.is_primary,
+                        }
+                        for member in group.members
+                    ],
+                }
+                for group in evidence.exact_groups
+            ],
+            "near_duplicates": [
+                {
+                    "edge_id": edge.id,
+                    "other_image_id": (
+                        edge.image_b_id
+                        if edge.image_a_id == image_id
+                        else edge.image_a_id
+                    ),
+                    "similarity_score": edge.similarity_score,
+                    "hamming_distance": edge.hamming_distance,
+                    "method": edge.method,
+                }
+                for edge in evidence.near_edges
+            ],
+            "user_actions": [
+                {
+                    "action_type": action.action_type,
+                    "source_path": action.source_path,
+                    "destination_path": action.destination_path,
+                    "details": action.details,
+                    "created_at": (
+                        action.created_at.isoformat() if action.created_at else None
+                    ),
+                }
+                for action in evidence.user_actions
+            ],
+        }
+
+
+# ---------------------------------------------------------------------------
+# Bulk cleanup (quarantine only)
+# ---------------------------------------------------------------------------
+@app.get("/cleanup/plan")
+def cleanup_plan_endpoint(scope: str = "all"):
+    """Return a dry-run cleanup plan (no files are moved)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        plan = BulkCleanupPlanner(session).plan(scope=scope)
+    return plan.as_dict()
+
+
+@app.post("/cleanup/execute")
+def cleanup_execute_endpoint(request: CleanupExecuteRequest):
+    """Execute a cleanup plan by quarantining files (never deleting)."""
+    if not request.dry_run and not request.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Bulk cleanup requires confirm=true unless dry_run is true",
+        )
+    engine = _get_engine()
+    with get_session(engine) as session:
+        plan = BulkCleanupPlanner(session).plan(scope=request.scope)
+        result = execute_plan(
+            session,
+            plan,
+            confirm=request.confirm,
+            dry_run=request.dry_run,
+        )
+    return {"plan": plan.as_dict(), "result": result.as_dict()}
+
+
+# ---------------------------------------------------------------------------
+# Database backup & restore
+# ---------------------------------------------------------------------------
+@app.get("/backups")
+def list_backups_endpoint():
+    """List database backups with verification status."""
+    manager = DatabaseBackupManager()
+    return {
+        "backup_dir": str(manager.backup_dir),
+        "backups": [info.as_dict() for info in manager.list_backups()],
+    }
+
+
+@app.post("/backups")
+def create_backup_endpoint(label: Optional[str] = Query(None)):
+    """Create and verify a new database backup."""
+    try:
+        info = DatabaseBackupManager().create_backup(label=label)
+    except BackupError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return info.as_dict()
+
+
+@app.post("/backups/restore")
+def restore_backup_endpoint(request: BackupRestoreRequest):
+    """Restore the database from a verified backup with explicit confirmation."""
+    if not request.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Restoring a backup requires confirm=true",
+        )
+    global _engine
+    manager = DatabaseBackupManager()
+    if _engine is not None:
+        _engine.dispose()
+    try:
+        result = manager.restore_backup(request.path, confirm=True)
+    except BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return result.as_dict()

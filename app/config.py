@@ -24,6 +24,7 @@ REPORTS_DIR = PROJECT_ROOT / "reports"
 DATABASE_PATH = PROJECT_ROOT / "sentinel.db"
 QUARANTINE_DIR = PROJECT_ROOT / "quarantine"
 SCAN_STATE_DIR = PROJECT_ROOT / ".scan_state"
+BACKUP_DIR = PROJECT_ROOT / "backups" / "database"
 
 # Ensure directories exist
 for _d in (
@@ -33,6 +34,7 @@ for _d in (
     REPORTS_DIR,
     QUARANTINE_DIR,
     SCAN_STATE_DIR,
+    BACKUP_DIR,
 ):
     _d.mkdir(parents=True, exist_ok=True)
 
