@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import Image
 from streamlit.testing.v1 import AppTest
 
+import sentinel.app.core.audit_ledger as audit_ledger_module
 import sentinel.app.core.backup as backup_module
 import sentinel.app.core.file_manager as file_manager_module
 import sentinel.app.ui.common as ui_common
@@ -65,6 +66,13 @@ def _seed(tmp_path: Path) -> tuple[Path, Path, Path]:
             repo.set_ai_result(session, image, "uncertain", 0.55, "v1")
         session.commit()
         ExactDuplicateEngine(session).build_groups()
+        repo.add_user_action(
+            session,
+            "quarantine",
+            source_path=str(first),
+            destination_path=str(tmp_path / "quarantine" / first.name),
+            details="ui smoke seed",
+        )
         session.commit()
     engine.dispose()
     return db, backups, quarantine
@@ -76,6 +84,9 @@ def test_new_dashboard_pages_render(tmp_path, monkeypatch):
     monkeypatch.setattr(backup_module, "DATABASE_PATH", db)
     monkeypatch.setattr(backup_module, "BACKUP_DIR", backups)
     monkeypatch.setattr(file_manager_module, "QUARANTINE_DIR", quarantine)
+    monkeypatch.setattr(
+        audit_ledger_module, "AUDIT_KEY_PATH", tmp_path / ".audit_key"
+    )
 
     try:
         at = AppTest.from_function(_run_dashboard, default_timeout=60)
@@ -87,6 +98,11 @@ def test_new_dashboard_pages_render(tmp_path, monkeypatch):
         at.sidebar.radio[0].set_value("Image Inspector").run()
         assert not at.exception
         assert len(at.selectbox) >= 1
+
+        # Image Lineage renders the derivative family and canonical reference.
+        at.sidebar.radio[0].set_value("Image Lineage").run()
+        assert not at.exception
+        assert any("Canonical reference:" in s.value for s in at.subheader)
 
         # Bulk Cleanup builds a dry-run plan and protects the keeper.
         at.sidebar.radio[0].set_value("Bulk Cleanup").run()
@@ -106,5 +122,15 @@ def test_new_dashboard_pages_render(tmp_path, monkeypatch):
         assert not at.exception
         assert any("Backup created" in s.value for s in at.success)
         assert list(backups.glob("*.db"))
+
+        # Audit Ledger anchors the seeded action and verifies the chain.
+        at.sidebar.radio[0].set_value("Audit Ledger").run()
+        assert not at.exception
+        sync_buttons = [b for b in at.button if "Sync & verify" in b.label]
+        assert sync_buttons
+        sync_buttons[0].click().run()
+        assert not at.exception
+        assert any("Anchored 1 new action" in s.value for s in at.success)
+        assert any("Ledger verified" in s.value for s in at.success)
     finally:
         ui_common._get_engine.clear()

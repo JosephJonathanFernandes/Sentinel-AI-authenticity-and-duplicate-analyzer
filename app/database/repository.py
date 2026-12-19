@@ -249,3 +249,34 @@ def add_user_action(
     session.add(action)
     session.flush()
     return action
+
+
+def get_user_actions(
+    session: Session, limit: Optional[int] = None
+) -> list[models.UserAction]:
+    """Return user actions in stable insertion order (oldest first)."""
+    stmt = select(models.UserAction).order_by(models.UserAction.id.asc())
+    if limit is not None:
+        stmt = stmt.limit(max(0, int(limit)))
+    return list(session.execute(stmt).scalars().all())
+
+
+# ---------------------------------------------------------------------------
+# Audit ledger
+# ---------------------------------------------------------------------------
+def get_audit_entries(
+    session: Session, limit: Optional[int] = None
+) -> list[models.AuditLedgerEntry]:
+    """Return ledger entries in chain order (sequence ascending)."""
+    stmt = select(models.AuditLedgerEntry).order_by(
+        models.AuditLedgerEntry.sequence.asc()
+    )
+    if limit is not None:
+        stmt = stmt.limit(max(0, int(limit)))
+    return list(session.execute(stmt).scalars().all())
+
+
+def count_audit_entries(session: Session) -> int:
+    return (
+        session.execute(select(func.count(models.AuditLedgerEntry.id))).scalar() or 0
+    )

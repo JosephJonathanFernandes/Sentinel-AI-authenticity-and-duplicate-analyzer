@@ -14,7 +14,6 @@ from typing import Optional
 
 from sqlalchemy import (
     Boolean,
-    Column,
     DateTime,
     Float,
     ForeignKey,
@@ -23,7 +22,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Index,
-    func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -277,6 +275,33 @@ class UserAction(Base):
     source_path: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     destination_path: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+
+
+class AuditLedgerEntry(Base):
+    """One hash-chained, HMAC-signed entry in the tamper-evident audit ledger.
+
+    The entry stores a snapshot of the ``user_actions`` row it covers. No
+    foreign key is used on purpose: if someone deletes the source action, the
+    ledger entry must survive so verification can report the missing action.
+    """
+
+    __tablename__ = "audit_ledger_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False, unique=True, index=True)
+    action_id: Mapped[int] = mapped_column(Integer, nullable=False, unique=True, index=True)
+    action_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    image_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    source_path: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
+    destination_path: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
+    details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    action_created_at: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    entry_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    signature: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )

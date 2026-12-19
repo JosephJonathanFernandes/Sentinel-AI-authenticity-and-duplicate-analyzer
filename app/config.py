@@ -26,6 +26,12 @@ QUARANTINE_DIR = PROJECT_ROOT / "quarantine"
 SCAN_STATE_DIR = PROJECT_ROOT / ".scan_state"
 BACKUP_DIR = PROJECT_ROOT / "backups" / "database"
 
+# Local HMAC key for the tamper-evident audit ledger. Generated on first use
+# and kept out of version control. This is a local integrity aid, not a
+# hardware-backed signature: an attacker with full filesystem access to both
+# the database and this key can forge a new chain.
+AUDIT_KEY_PATH = PROJECT_ROOT / ".audit_key"
+
 # Ensure directories exist
 for _d in (
     MODELS_DIR,

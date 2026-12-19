@@ -16,15 +16,18 @@ import datetime
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 
-from .config import DATABASE_PATH
+from .config import DATABASE_PATH, REPORTS_DIR
 from .database.database import create_engine_for, init_db, get_session
-from .database import repository as repo
+from .database import models, repository as repo
 from .core.scanner import Scanner
 from .core.image_loader import get_basic_info
 from .core.backup import BackupError, DatabaseBackupManager
 from .core.checkpoint import CheckpointStore, new_checkpoint
 from .core.notifications import WebhookNotifier, scan_completed_payload
 from .core.search import ImageSearchFilters, get_image_evidence, search_images
+from .core.lineage import build_families, family_for_image, summarize_families
+from .core.audit_ledger import AuditLedger
+from .forensics.payload_scan import scan_payload
 from .management.bulk import BulkCleanupPlanner, execute_plan
 from .core.metadata_sync import (
     MetadataSyncClient,
@@ -95,6 +98,10 @@ class CleanupExecuteRequest(BaseModel):
 class BackupRestoreRequest(BaseModel):
     path: str
     confirm: bool = False
+
+
+class AuditExportRequest(BaseModel):
+    path: Optional[str] = None
 
 
 class DuplicateGroupOut(BaseModel):
@@ -704,3 +711,140 @@ def restore_backup_endpoint(request: BackupRestoreRequest):
     except BackupError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return result.as_dict()
+
+
+# ---------------------------------------------------------------------------
+# Image Lineage: derivative family reconstruction (read-only)
+# ---------------------------------------------------------------------------
+@app.get("/lineage/families")
+def lineage_families_endpoint(
+    min_size: int = Query(2, ge=2, le=100),
+    limit: int = Query(100, ge=1, le=1000),
+):
+    """List derivative families reconstructed from duplicate links."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        families = build_families(session, min_size=min_size)
+    return {
+        "summary": summarize_families(families),
+        "families": [family.as_dict() for family in families[:limit]],
+    }
+
+
+@app.get("/images/{image_id}/lineage")
+def image_lineage_endpoint(image_id: int):
+    """Return the derivative family containing one indexed image."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        if session.get(models.Image, image_id) is None:
+            raise HTTPException(status_code=404, detail="Image not found")
+        family = family_for_image(session, image_id)
+    return {
+        "image_id": image_id,
+        "family": family.as_dict() if family is not None else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Hidden-payload / container scan (read-only)
+# ---------------------------------------------------------------------------
+@app.get("/forensics/payload")
+def payload_scan_endpoint(path: str = Query(..., min_length=1)):
+    """Scan one image file on disk for appended data / embedded signatures."""
+    target = Path(path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return scan_payload(target).as_dict()
+
+
+@app.get("/images/{image_id}/payload-scan")
+def image_payload_scan_endpoint(image_id: int):
+    """Scan the on-disk file of an indexed image for payload anomalies."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        image = session.get(models.Image, image_id)
+        if image is None:
+            raise HTTPException(status_code=404, detail="Image not found")
+        image_path = Path(image.path)
+    if not image_path.exists():
+        raise HTTPException(
+            status_code=404, detail="Indexed image file is not present on disk"
+        )
+    result = scan_payload(image_path)
+    return {"image_id": image_id, **result.as_dict()}
+
+
+# ---------------------------------------------------------------------------
+# Tamper-evident audit ledger
+# ---------------------------------------------------------------------------
+def _audit_entry_dict(entry: models.AuditLedgerEntry) -> dict:
+    return {
+        "sequence": entry.sequence,
+        "action_id": entry.action_id,
+        "action_type": entry.action_type,
+        "image_id": entry.image_id,
+        "source_path": entry.source_path,
+        "destination_path": entry.destination_path,
+        "details": entry.details,
+        "action_created_at": entry.action_created_at,
+        "prev_hash": entry.prev_hash,
+        "entry_hash": entry.entry_hash,
+        "signature": entry.signature,
+        "created_at": entry.created_at.isoformat() if entry.created_at else None,
+    }
+
+
+@app.get("/audit/status")
+def audit_status_endpoint():
+    """Return ledger counts, last hash, and current verification state."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        ledger = AuditLedger(session)
+        status = ledger.status()
+    return status
+
+
+@app.post("/audit/sync")
+def audit_sync_endpoint():
+    """Anchor any unanchored user actions, then verify the full ledger."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        ledger = AuditLedger(session)
+        sync = ledger.sync()
+        verification = ledger.verify()
+    return {"sync": sync.as_dict(), "verification": verification.as_dict()}
+
+
+@app.get("/audit/ledger")
+def audit_ledger_endpoint(limit: int = Query(100, ge=1, le=1000)):
+    """List anchored ledger entries with a fresh verification result."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        ledger = AuditLedger(session)
+        verification = ledger.verify()
+        entries = repo.get_audit_entries(session, limit=limit)
+    return {
+        "verification": verification.as_dict(),
+        "entries": [_audit_entry_dict(entry) for entry in entries],
+    }
+
+
+@app.post("/audit/export")
+def audit_export_endpoint(request: AuditExportRequest):
+    """Export a portable JSON snapshot of the audit ledger."""
+    if request.path:
+        target = Path(request.path)
+    else:
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y%m%d-%H%M%S"
+        )
+        target = Path(REPORTS_DIR) / f"audit-ledger-{stamp}.json"
+    engine = _get_engine()
+    with get_session(engine) as session:
+        written, payload = AuditLedger(session).export(target)
+    return {
+        "path": str(written),
+        "entry_count": payload["entry_count"],
+        "last_hash": payload["last_hash"],
+        "verification": payload["verification"],
+    }

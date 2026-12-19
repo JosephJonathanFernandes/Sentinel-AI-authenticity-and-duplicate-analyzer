@@ -57,6 +57,7 @@ sentinel-metadata-*.json
 # Application runtime data
 quarantine/
 sentinel.db
+.audit_key
 
 # Environment markers
 .python-version

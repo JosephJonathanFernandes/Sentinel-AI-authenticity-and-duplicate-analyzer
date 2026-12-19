@@ -7,14 +7,8 @@ from pathlib import Path
 import streamlit as st
 
 from sentinel.app.forensics.forensic_engine import ForensicEngine
-from sentinel.app.core.image_loader import get_basic_info
-from .common import (
-    format_size,
-    format_dimensions,
-    load_preview_image,
-    status_badge,
-    init_session_state,
-)
+from sentinel.app.forensics.payload_scan import scan_payload
+from .common import format_dimensions, format_size
 
 
 def render_forensic_page() -> None:
@@ -184,3 +178,86 @@ def _run_forensics(path: Path) -> None:
             f"Composite forensic anomaly score is {report.composite_score:.2f} — "
             "no strong forensic anomalies detected."
         )
+
+    _render_payload_section(path)
+
+
+def _render_payload_section(path: Path) -> None:
+    """Read-only container / hidden-payload scan (separate from AI signals)."""
+    st.divider()
+    st.subheader("Container / hidden payload scan")
+    st.caption(
+        "Checks for bytes appended after the image ends, embedded file "
+        "signatures in trailing data, and LSB statistics. Structural "
+        "observations only — not proof of malicious intent or AI generation."
+    )
+    scan = scan_payload(path)
+    if scan.error:
+        st.info(f"Payload scan unavailable: {scan.error}")
+        return
+
+    risk_kind = {
+        "none": "ok",
+        "low": "info",
+        "medium": "warn",
+        "high": "error",
+    }.get(scan.risk_level, "info")
+
+    pc1, pc2, pc3, pc4 = st.columns(4)
+    pc1.metric("Payload risk", scan.risk_level.upper())
+    pc2.metric("Detected container", (scan.detected_format or "unknown").upper())
+    pc3.metric("Appended bytes", scan.trailing_bytes)
+    pc4.metric("Embedded signatures", len(scan.signatures))
+
+    if risk_kind == "ok":
+        st.success("No appended data or embedded signatures detected.")
+    elif risk_kind == "info":
+        st.info("Low-risk structural observation(s) — review the notes below.")
+    elif risk_kind == "warn":
+        st.warning(
+            "Embedded signatures found in trailing data. Review before "
+            "trusting this file's container structure."
+        )
+    else:
+        st.error(
+            "High-risk embedded signature (executable/script/private key) "
+            "found in trailing data."
+        )
+
+    if scan.anomalies:
+        for anomaly in scan.anomalies:
+            st.markdown(f"- {anomaly}")
+
+    if scan.signatures:
+        st.dataframe(
+            [
+                {
+                    "Offset": sig.offset,
+                    "Kind": sig.kind,
+                    "Label": sig.label,
+                    "Severity": sig.severity,
+                }
+                for sig in scan.signatures
+            ],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    lc1, lc2, lc3 = st.columns(3)
+    lc1.metric(
+        "LSB ones ratio",
+        f"{scan.lsb_ones_ratio:.4f}" if scan.lsb_ones_ratio is not None else "—",
+    )
+    lc2.metric(
+        "LSB packed entropy (bits)",
+        f"{scan.lsb_entropy_bits:.3f}" if scan.lsb_entropy_bits is not None else "—",
+    )
+    lc3.metric(
+        "Trailing zero padding",
+        "Yes" if scan.trailing_zero_padding else "No",
+    )
+
+    if scan.notes:
+        with st.expander("Payload scan notes", expanded=False):
+            for note in scan.notes:
+                st.caption(note)
