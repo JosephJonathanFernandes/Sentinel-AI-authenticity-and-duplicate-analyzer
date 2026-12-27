@@ -13,7 +13,11 @@ from pathlib import Path
 import streamlit as st
 
 from sentinel.app.config import REPORTS_DIR
-from sentinel.app.core.audit_ledger import AuditLedger
+from sentinel.app.core.audit_ledger import (
+    AuditLedger,
+    AuditSnapshotError,
+    verify_exported_ledger,
+)
 from sentinel.app.database import repository as repo
 from sentinel.app.database.database import get_session
 from .common import _get_engine
@@ -109,6 +113,60 @@ def render_audit_page() -> None:
                 f"Ledger snapshot exported to {written}",
             )
             st.rerun()
+
+    st.divider()
+    st.subheader("Verify exported snapshot")
+    st.caption(
+        "Verify a previously exported JSON snapshot offline: recomputes the "
+        "hash chain and HMAC signatures using the local key. Source-action "
+        "integrity can only be checked against the live database."
+    )
+    snapshot_path = st.text_input(
+        "Snapshot JSON path",
+        key="audit_snapshot_path",
+        placeholder="e.g. reports\\audit-ledger-YYYYMMDD-HHMMSS.json",
+    )
+    if st.button("Verify snapshot", use_container_width=False):
+        st.session_state.pop("_audit_snapshot_check", None)
+        candidate = snapshot_path.strip()
+        if not candidate:
+            st.warning("Enter the path of an exported snapshot JSON file.")
+        else:
+            try:
+                snapshot_result = verify_exported_ledger(Path(candidate))
+            except AuditSnapshotError as exc:
+                st.error(f"Snapshot could not be verified: {exc}")
+            else:
+                st.session_state["_audit_snapshot_check"] = {
+                    "path": candidate,
+                    "result": snapshot_result.as_dict(),
+                }
+
+    snapshot_check = st.session_state.get("_audit_snapshot_check")
+    if snapshot_check:
+        snap = snapshot_check["result"]
+        if snap["valid"]:
+            st.success(
+                f"Snapshot verified: {snap['entries_checked']} entries, chain "
+                f"and signatures intact. Last hash: {snap['last_hash'][:12]}..."
+            )
+        else:
+            st.error(
+                "Snapshot verification FAILED. Review the problems below "
+                "before trusting this export."
+            )
+        st.caption(
+            f"Snapshot: {snapshot_check['path']} · claimed status: "
+            f"{snap.get('claimed_status') or '—'} · entries: "
+            f"{snap['entries_checked']}"
+        )
+        if snap["problems"]:
+            with st.expander(
+                "Snapshot verification details",
+                expanded=not snap["valid"],
+            ):
+                for problem in snap["problems"]:
+                    st.markdown(f"- {problem}")
 
     st.divider()
     st.subheader("Anchored entries")

@@ -26,7 +26,11 @@ from .core.checkpoint import CheckpointStore, new_checkpoint
 from .core.notifications import WebhookNotifier, scan_completed_payload
 from .core.search import ImageSearchFilters, get_image_evidence, search_images
 from .core.lineage import build_families, family_for_image, summarize_families
-from .core.audit_ledger import AuditLedger
+from .core.audit_ledger import (
+    AuditLedger,
+    AuditSnapshotError,
+    verify_exported_ledger,
+)
 from .forensics.payload_scan import scan_payload
 from .management.bulk import BulkCleanupPlanner, execute_plan
 from .core.metadata_sync import (
@@ -848,3 +852,16 @@ def audit_export_endpoint(request: AuditExportRequest):
         "last_hash": payload["last_hash"],
         "verification": payload["verification"],
     }
+
+
+@app.get("/audit/verify-export")
+def audit_verify_export_endpoint(path: str = Query(..., min_length=1)):
+    """Verify an exported ledger snapshot offline (chain, hashes, signatures)."""
+    target = Path(path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Snapshot file not found")
+    try:
+        result = verify_exported_ledger(target)
+    except AuditSnapshotError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return result.as_dict()

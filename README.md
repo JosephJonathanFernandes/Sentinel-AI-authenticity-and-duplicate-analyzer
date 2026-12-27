@@ -96,9 +96,9 @@ Sentinel includes tools for rigorous evaluation:
 | **Safe Management** | Quarantine-by-default, explicit confirmation for permanent deletion, restore from quarantine, full audit logging |
 | **Image Inspector** | Search indexed images by text, type, AI label/confidence, size, duplicates or corruption, then review one unified evidence bundle: AI result, forensics, duplicate membership, metadata tampering, audit history |
 | **Bulk Cleanup** | Dry-run plan for exact duplicates, near-duplicate copies, and corrupted files; protected keepers; quarantine-only execution with explicit confirmation and per-file audit entries |
-| **Image Lineage** | Reconstructs derivative families from exact/near-duplicate links, chooses a canonical reference copy with a documented heuristic, and reports per-member scaling, aspect/crop, format, encoding-density, and perceptual-distance observations |
-| **Hidden Payload Scanner** | Read-only container scan for bytes appended after JPEG/PNG/GIF/BMP/WebP trailers, embedded file signatures (archives, PDFs, images, executables, scripts, private keys), and informational LSB entropy/ones statistics |
-| **Audit Ledger** | Hash-chained, HMAC-SHA256-signed ledger over `user_actions`; detects edits to anchored actions, ledger tampering, deleted source actions, and unanchored actions; portable JSON snapshot export |
+| **Image Lineage** | Reconstructs derivative families from exact/near-duplicate links, chooses a canonical reference copy with a documented heuristic, reports per-member scaling, aspect/crop, format, encoding-density, and perceptual-distance observations, and lists shortest-hop discovery links with edge kind/method metadata |
+| **Hidden Payload Scanner** | Read-only structural container scan for JPEG/PNG/GIF/classic TIFF (plus declared-length BMP/WebP) for bytes appended after the real trailer, embedded file signatures (archives, PDFs, images, executables, scripts, private keys), and informational LSB entropy/ones statistics |
+| **Audit Ledger** | Hash-chained, HMAC-SHA256-signed ledger over `user_actions`; detects edits to anchored actions, ledger tampering, deleted source actions, and unanchored actions; portable JSON snapshot export with standalone offline chain/signature verification |
 | **Backup & Restore** | SQLite online-API backups with SHA-256 sidecar checksums and integrity checks; verified restore refuses tampered backups and always creates a pre-restore safety backup |
 | **Interactive Dashboard** | Dark-themed Streamlit UI with 14 sections: Overview, Scan Images, Image Inspector, Image Lineage, Exact Duplicates, Near Duplicates, AI Image Detection, Image Forensics, Bulk Cleanup, Fine-Tuning, Automation, Audit Ledger, Reports, Settings |
 | **Fine-Tuning UI** | Train the detector on your own labelled images (real/ + fake/), class-balanced loss, validation metrics, one-click promotion with automatic backup |
@@ -135,7 +135,7 @@ sentinel/
 ├── train_ai.py              # CLI model training entrypoint
 ├── benchmark.py             # CPU performance benchmark
 ├── demo.py                  # End-to-end demonstration
-└── tests/                   # 198 unit, API & UI tests
+└── tests/                   # 207 unit, API & UI tests
 ```
 
 **Design principles:**
@@ -191,7 +191,7 @@ different Python version and a package lacks a wheel, fall back to
 ```powershell
 # From the sentinel/ folder
 
-# Run the full test suite (198 tests)
+# Run the full test suite (207 tests)
 python -m pytest tests/ -v
 
 # Launch the Streamlit dashboard
@@ -293,7 +293,7 @@ The Streamlit dashboard provides 14 navigation sections:
 | **Overview** | Summary cards: total images, exact groups, near-duplicate pairs, storage savings, AI classification counts |
 | **Scan Images** | Select a folder, run the scan with progress bar, resume interrupted scans from checkpoints, view indexing and detection results |
 | **Image Inspector** | Search indexed images by text, type, AI label/confidence, size, duplicates or corruption; inspect one unified evidence bundle and quarantine a single file |
-| **Image Lineage** | Derivative family trees reconstructed from duplicate links; canonical reference copy, depth, and relative scaling/crop/format/encoding signals |
+| **Image Lineage** | Derivative family trees reconstructed from duplicate links; canonical reference copy, depth, discovery links, and relative scaling/crop/format/encoding signals |
 | **Exact Duplicates** | Side-by-side previews of byte-identical groups, primary-copy recommendation, quarantine/delete |
 | **Near Duplicates** | Visually similar pairs with similarity scores, matching method, Hamming distance |
 | **AI Image Detection** | Model status, classification results table, single-image inference with uncertain band, Grad-CAM heatmaps |
@@ -301,7 +301,7 @@ The Streamlit dashboard provides 14 navigation sections:
 | **Bulk Cleanup** | Dry-run cleanup plan for exact/near duplicates and corrupted files; quarantine-only execution after explicit confirmation |
 | **Fine-Tuning** | Label-folder preview with class balance, CPU fine-tuning settings, validation metrics, promote-to-active with backup |
 | **Automation** | Watch mode (folder monitoring), webhook test delivery, metadata-only sync preview/export/push |
-| **Audit Ledger** | Sync and verify the hash-chained, signed ledger over management actions, inspect anchored entries, and export JSON snapshots |
+| **Audit Ledger** | Sync and verify the hash-chained, signed ledger over management actions, inspect anchored entries, export JSON snapshots, and verify an exported snapshot offline |
 | **Reports** | CSV, JSON, and PDF report generation with download buttons |
 | **Settings** | Configuration paths, detection thresholds, quarantine file management, database backups and verified restore |
 
@@ -337,6 +337,11 @@ The Streamlit dashboard provides 14 navigation sections:
   file was created first.
 - **Depth** is the shortest hop count from the reference in the similarity
   graph (exact copies are 1 hop; chained edits can be deeper).
+- **Family links** are the deterministic shortest-hop BFS discovery edges from
+  the reference, exposed in the UI and as `links` / `link_count` in the API.
+  Each link records its kind (`exact` or `near`), method, similarity score, and
+  Hamming distance; an exact match wins when the same pair also has a near
+  edge.
 - **Relative signals** compare each member with the reference: exact SHA-256
   match, dimensions and linear scale, aspect-ratio change (crop/reframe
   hint), container/format change, bytes-per-pixel encoding density, and pHash
@@ -348,8 +353,15 @@ The Streamlit dashboard provides 14 navigation sections:
 The **Image Forensics** page and `/forensics/payload` run a read-only
 structural scan:
 
-- Locates the container trailer (JPEG EOI, PNG `IEND`, GIF trailer, BMP/WebP
-  declared length) and measures **appended bytes** after it.
+- Parses containers **structurally** for files within the scan window: JPEG
+  markers and entropy-coded scans to EOI, PNG chunk walk to `IEND`, GIF block
+  walk to the trailer, and classic TIFF IFD/strip/tile extents to the highest
+  referenced byte. BMP/WebP use their declared length. This prevents
+  marker-like bytes inside appended data (`FF D9`, `IEND`, `;`, …) from being
+  mistaken for the real trailer.
+- Measures **appended bytes** after the structural container end, including
+  zero padding of any length (zero padding is reported as one contiguous
+  all-zero trailing region, not limited to a small prefix).
 - Searches trailing data for embedded file signatures: ZIP/RAR/7-Zip/gzip,
   PDF, PNG/JPEG/GIF, SQLite, PHP/script tags, PEM private keys, ELF, and
   validated Windows PE headers.
@@ -377,6 +389,12 @@ structural scan:
 - **Export ledger snapshot** writes a portable JSON file under `reports/`
   (or a chosen path) containing entries, hashes, signatures, and the
   verification result.
+- **Verify exported snapshot** (Audit Ledger page or `/audit/verify-export`)
+  checks an exported JSON snapshot offline: it recomputes every entry hash and
+  HMAC signature, validates sequence numbers and chain links from the genesis
+  hash, and checks entry-count/last-hash metadata for consistency. It uses the
+  local key and never creates a new one. Source-action integrity still requires
+  checking against the live database.
 - The HMAC key comes from `SENTINEL_AUDIT_KEY` or a local `.audit_key` file
   generated on first use (git-ignored). This is a local integrity aid, not a
   hardware-backed signature; see Limitations.
@@ -488,14 +506,15 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 | `/images` | GET | List indexed images |
 | `/images/search` | GET | Filtered, sorted, paginated search (`q`, `extension`, `ai_label`, `min_confidence`, `max_confidence`, `min_size`, `max_size`, `directory`, `corrupted_only`, `duplicates_only`, `sort_by`, `descending`, `limit`, `offset`) |
 | `/images/{image_id}/evidence` | GET | Unified evidence bundle for one image (AI result, forensics, metadata, exact/near duplicates, audit trail) |
-| `/lineage/families` | GET | Derivative families reconstructed from exact/near-duplicate links (`min_size`, `limit`) plus summary statistics |
+| `/lineage/families` | GET | Derivative families reconstructed from exact/near-duplicate links (`min_size`, `limit`) plus summary statistics; each family includes `links` and `link_count` discovery-edge metadata |
 | `/images/{image_id}/lineage` | GET | The derivative family containing one indexed image (`family: null` for isolated images) |
-| `/forensics/payload` | GET | Read-only container/hidden-payload scan for an on-disk image (`path`); returns metadata only, never raw bytes |
+| `/forensics/payload` | GET | Read-only structural container/hidden-payload scan for an on-disk image (`path`, including classic TIFF); returns metadata only, never raw bytes |
 | `/images/{image_id}/payload-scan` | GET | Same payload scan applied to the on-disk file of an indexed image |
 | `/audit/status` | GET | Audit ledger counts, last hash, and verification status |
 | `/audit/sync` | POST | Anchor any unanchored user actions, then verify the chain |
 | `/audit/ledger` | GET | List anchored ledger entries (`limit`) with a fresh verification result |
 | `/audit/export` | POST | Export a portable JSON ledger snapshot (`path` optional; defaults under `reports/`) |
+| `/audit/verify-export` | GET | Verify an exported JSON ledger snapshot offline (`path`): chain links, entry hashes, HMAC signatures, and snapshot metadata |
 | `/cleanup/plan` | GET | Dry-run cleanup plan (`scope=exact\|near\|corrupted\|all`); no files moved |
 | `/cleanup/execute` | POST | Execute cleanup (`scope`, `confirm`, `dry_run`). Quarantine only; requires `confirm=true` when `dry_run=false` |
 | `/backups` | GET | List database backups with verification status |
@@ -644,10 +663,11 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/backups/restore `
   linked are not placed in a family. The canonical reference is a heuristic,
   not an authorship claim.
 - **Payload scan is bounded and structural.** Files larger than the scan
-  window (default 64 MB) are inspected as head + tail; trailing data is
-  searched for known signatures, so unknown custom payloads are reported as
-  low-risk appended data rather than identified by name. LSB statistics are
-  informational and not a steganography verdict.
+  window (default 64 MB) are inspected as head + tail; classic TIFF end-of-file
+  estimation requires full-file IFD parsing and is skipped for tail-only
+  windows. Trailing data is searched for known signatures, so unknown custom
+  payloads are reported as low-risk appended data rather than identified by
+  name. LSB statistics are informational and not a steganography verdict.
 
 ---
 
@@ -657,7 +677,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/backups/restore `
 python -m pytest tests/ -v
 ```
 
-**198 tests** covering:
+**207 tests** covering:
 
 - SHA-256 exact duplicates across directories
 - Resized, compressed, cropped, rotated near-duplicate detection
@@ -687,11 +707,11 @@ python -m pytest tests/ -v
 - Unified evidence bundle (AI result, forensics, metadata, exact/near duplicates, audit trail) and missing-image handling
 - Bulk cleanup dry-run planning, keeper protection across exact and near-duplicate groups, confirmation gate, quarantine execution, missing-file skipping, and audit logging
 - Database backup creation, checksum sidecars, integrity verification, tamper detection, confirmed restore with pre-restore safety backup, and backup deletion
-- Image lineage family reconstruction, canonical root selection, exact-copy/downscale/crop/same-dimension relations, depth, pHash distance, serialization, and singleton exclusion
-- Payload scanner clean containers, appended archives/PDF/images, zero padding, PE/ELF/private-key signatures, risk levels, bounded LSB statistics, metadata-only output, and missing-file handling
-- Audit ledger sync/verify, chain-link and entry-hash checks, HMAC signature tampering, source-action edits, deleted actions, unanchored actions, wrong-key detection, key-file reuse, export snapshots, and status helper
-- API endpoints for lineage, payload scan, and audit ledger sync/verify/export, including direct SQLite tamper detection
-- Streamlit `AppTest` UI smoke test rendering Overview, Image Inspector, Image Lineage, Bulk Cleanup (plan), Settings (backup), and Audit Ledger (sync + verify) without exceptions
+- Image lineage family reconstruction, canonical root selection, exact-copy/downscale/crop/same-dimension relations, depth, pHash distance, shortest-hop discovery links with edge metadata (exact-over-near preference), serialization, and singleton exclusion
+- Payload scanner clean containers (including classic TIFF), appended archives/PDF/images, marker-like bytes in appended data, zero padding of any length, bounded tail-window offset accuracy, PE/ELF/private-key signatures, risk levels, bounded LSB statistics, metadata-only output, and missing-file handling
+- Audit ledger sync/verify, chain-link and entry-hash checks, HMAC signature tampering, source-action edits, deleted actions, unanchored actions, wrong-key detection, key-file reuse, export snapshots, standalone offline snapshot verification (tampered entries/metadata, missing key without creating one, unreadable input), and status helper
+- API endpoints for lineage (including link metadata), payload scan, and audit ledger sync/verify/export plus `/audit/verify-export`, including direct SQLite tamper detection
+- Streamlit `AppTest` UI smoke test rendering Overview, Image Inspector, Image Lineage, Bulk Cleanup (plan), Settings (backup), and Audit Ledger (sync, export, and standalone snapshot verification) without exceptions
 
 ---
 

@@ -161,3 +161,101 @@ def test_lsb_stats_are_bounded(tmp_path):
     assert result.lsb_entropy_bits is not None
     assert result.lsb_entropy_bits <= 8.0
     assert any("informational only" in note for note in result.notes)
+
+
+def test_clean_tiff_and_appended_payload(tmp_path):
+    path = tmp_path / "clean.tif"
+    Image.new("RGB", (64, 64), (90, 120, 150)).save(path, "TIFF")
+
+    clean = scan_payload(path)
+    assert clean.error is None
+    assert clean.detected_format == "tiff"
+    assert clean.trailer_offset == path.stat().st_size
+    assert clean.trailing_bytes == 0
+    assert clean.risk_level == "none"
+    assert clean.signatures == []
+
+    original_size = path.stat().st_size
+    appended = b"PK\x03\x04hidden-bytes"
+    with path.open("ab") as handle:
+        handle.write(appended)
+
+    dirty = scan_payload(path)
+    assert dirty.detected_format == "tiff"
+    assert dirty.trailer_offset == original_size
+    assert dirty.trailing_bytes == len(appended)
+    assert dirty.risk_level == "medium"
+    assert [sig.kind for sig in dirty.signatures] == ["zip_archive"]
+    assert dirty.signatures[0].offset == original_size
+
+
+def test_marker_like_bytes_in_appended_data_do_not_fool_trailers(tmp_path):
+    # Appended data containing a fake EOI/IEND/GIF trailer must not be
+    # mistaken for the real container trailer.
+    png_path = _png(tmp_path / "marker.png")
+    png_original = png_path.stat().st_size
+    png_tail = b"note IEND fake trailer bytes"
+    with png_path.open("ab") as handle:
+        handle.write(png_tail)
+    png_result = scan_payload(png_path)
+    assert png_result.trailer_offset == png_original
+    assert png_result.trailing_bytes == len(png_tail)
+    assert png_result.risk_level == "low"
+
+    jpeg_path = _jpeg(tmp_path / "marker.jpg")
+    jpeg_original = jpeg_path.stat().st_size
+    jpeg_tail = b"junk\xff\xd9still-appended"
+    with jpeg_path.open("ab") as handle:
+        handle.write(jpeg_tail)
+    jpeg_result = scan_payload(jpeg_path)
+    assert jpeg_result.trailer_offset == jpeg_original
+    assert jpeg_result.trailing_bytes == len(jpeg_tail)
+    assert jpeg_result.risk_level == "low"
+
+    gif_path = tmp_path / "marker.gif"
+    Image.new("RGB", (48, 48), (30, 60, 90)).save(gif_path, "GIF")
+    gif_original = gif_path.stat().st_size
+    gif_tail = b";more appended bytes"
+    with gif_path.open("ab") as handle:
+        handle.write(gif_tail)
+    gif_result = scan_payload(gif_path)
+    assert gif_result.trailer_offset == gif_original
+    assert gif_result.trailing_bytes == len(gif_tail)
+    assert gif_result.risk_level == "low"
+
+
+def test_long_zero_padding_is_recognized(tmp_path):
+    path = _jpeg(tmp_path / "long_padding.jpg")
+    padding = b"\x00" * 5000
+    with path.open("ab") as handle:
+        handle.write(padding)
+
+    result = scan_payload(path)
+
+    assert result.trailing_bytes == len(padding)
+    assert result.trailing_zero_padding is True
+    assert result.risk_level == "low"
+    assert result.signatures == []
+
+
+def test_bounded_tail_scan_reports_correct_signature_offsets(tmp_path):
+    # BMP uses a declared-length trailer, which can fall before the scanned
+    # tail window when a large append pushes it out.
+    path = tmp_path / "large_append.bmp"
+    Image.new("RGB", (64, 64), (20, 40, 60)).save(path, "BMP")
+    original_size = path.stat().st_size
+    prefix = b"A" * 250
+    marker = b"%PDF-1.4"
+    tail = prefix + marker + b"B" * (600 - len(prefix) - len(marker))
+    with path.open("ab") as handle:
+        handle.write(tail)
+
+    result = scan_payload(path, max_bytes=500)
+
+    assert result.scan_truncated is True
+    assert result.trailer_offset == original_size
+    assert result.trailing_bytes == len(tail)
+    assert any("before the scanned tail window" in note for note in result.notes)
+    assert [sig.kind for sig in result.signatures] == ["pdf_document"]
+    # Offset must be the real file offset, not relative to the tail window.
+    assert result.signatures[0].offset == original_size + len(prefix)

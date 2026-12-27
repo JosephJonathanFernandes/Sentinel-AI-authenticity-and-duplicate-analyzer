@@ -102,6 +102,36 @@ class LineageMember:
 
 
 @dataclass
+class LineageLink:
+    """One discovery edge in the family tree rooted at the canonical copy."""
+
+    source_image_id: int
+    source_file_name: str
+    target_image_id: int
+    target_file_name: str
+    kind: str  # "exact" | "near"
+    method: str
+    similarity_score: Optional[float] = None
+    hamming_distance: Optional[int] = None
+
+    def as_dict(self) -> dict:
+        return {
+            "source_image_id": self.source_image_id,
+            "source_file_name": self.source_file_name,
+            "target_image_id": self.target_image_id,
+            "target_file_name": self.target_file_name,
+            "kind": self.kind,
+            "method": self.method,
+            "similarity_score": (
+                round(self.similarity_score, 4)
+                if self.similarity_score is not None
+                else None
+            ),
+            "hamming_distance": self.hamming_distance,
+        }
+
+
+@dataclass
 class LineageFamily:
     """A connected component of exact/near duplicate links."""
 
@@ -109,6 +139,7 @@ class LineageFamily:
     root_image_id: int
     root_file_name: str
     members: list[LineageMember] = field(default_factory=list)
+    links: list[LineageLink] = field(default_factory=list)
     total_bytes: int = 0
     redundant_bytes: int = 0
     max_depth: int = 0
@@ -136,8 +167,32 @@ class LineageFamily:
             "exact_copy_count": self.exact_copy_count,
             "near_edge_count": self.near_edge_count,
             "formats": list(self.formats),
+            "link_count": len(self.links),
+            "links": [link.as_dict() for link in self.links],
             "members": [member.as_dict() for member in self.members],
         }
+
+    def as_link_rows(self) -> list[dict]:
+        """Compact table rows for the family-tree discovery links."""
+        return [
+            {
+                "From": link.source_file_name,
+                "To": link.target_file_name,
+                "Kind": link.kind,
+                "Method": link.method,
+                "Similarity": (
+                    f"{link.similarity_score:.2f}"
+                    if link.similarity_score is not None
+                    else "—"
+                ),
+                "Hamming": (
+                    link.hamming_distance
+                    if link.hamming_distance is not None
+                    else "—"
+                ),
+            }
+            for link in self.links
+        ]
 
     def as_rows(self) -> list[dict]:
         """Compact table rows for the dashboard."""
@@ -430,7 +485,29 @@ def build_families(
     )
 
     adjacency: dict[int, set[int]] = defaultdict(set)
+    edge_meta: dict[tuple[int, int], dict] = {}
     uf = _UnionFind()
+
+    def record_edge(
+        a: int,
+        b: int,
+        *,
+        kind: str,
+        method: str,
+        similarity_score: float,
+        hamming_distance: Optional[int],
+    ) -> None:
+        _connect(adjacency, a, b)
+        key = (a, b) if a < b else (b, a)
+        # An exact byte match is stronger evidence than a near-duplicate edge
+        # for the same pair, so it wins regardless of iteration order.
+        if key not in edge_meta or kind == "exact":
+            edge_meta[key] = {
+                "kind": kind,
+                "method": method,
+                "similarity_score": similarity_score,
+                "hamming_distance": hamming_distance,
+            }
 
     for group in groups:
         member_ids = [
@@ -445,12 +522,26 @@ def build_families(
         if len(member_ids) <= _CLIQUE_LIMIT:
             for i, a in enumerate(member_ids):
                 for b in member_ids[i + 1:]:
-                    _connect(adjacency, a, b)
+                    record_edge(
+                        a,
+                        b,
+                        kind="exact",
+                        method="sha256",
+                        similarity_score=1.0,
+                        hamming_distance=0,
+                    )
                     uf.union(a, b)
         else:
             anchor = member_ids[0]
             for other in member_ids[1:]:
-                _connect(adjacency, anchor, other)
+                record_edge(
+                    anchor,
+                    other,
+                    kind="exact",
+                    method="sha256",
+                    similarity_score=1.0,
+                    hamming_distance=0,
+                )
                 uf.union(anchor, other)
 
     for edge in edges:
@@ -458,7 +549,14 @@ def build_families(
         if a in images_by_id and b in images_by_id and a != b:
             uf.add(a)
             uf.add(b)
-            _connect(adjacency, a, b)
+            record_edge(
+                a,
+                b,
+                kind="near",
+                method=edge.method,
+                similarity_score=float(edge.similarity_score),
+                hamming_distance=edge.hamming_distance,
+            )
             uf.union(a, b)
 
     components: dict[int, list[int]] = defaultdict(list)
@@ -486,14 +584,34 @@ def build_families(
             key=lambda img: _root_sort_key(img, exists_cache[img.id]),
         )
 
-        # Shortest-hop distance from the canonical root.
+        # Shortest-hop distance from the canonical root, recording the
+        # deterministic BFS discovery edge for each reachable member.
         depths: dict[int, int] = {root_image.id: 0}
+        links: list[LineageLink] = []
         queue: deque[int] = deque([root_image.id])
         while queue:
             current = queue.popleft()
             for neighbor in sorted(adjacency.get(current, ())):
                 if neighbor in images_by_id and neighbor not in depths:
                     depths[neighbor] = depths[current] + 1
+                    meta = edge_meta.get(
+                        (current, neighbor)
+                        if current < neighbor
+                        else (neighbor, current)
+                    )
+                    if meta is not None:
+                        links.append(
+                            LineageLink(
+                                source_image_id=current,
+                                source_file_name=images_by_id[current].file_name,
+                                target_image_id=neighbor,
+                                target_file_name=images_by_id[neighbor].file_name,
+                                kind=meta["kind"],
+                                method=meta["method"],
+                                similarity_score=meta["similarity_score"],
+                                hamming_distance=meta["hamming_distance"],
+                            )
+                        )
                     queue.append(neighbor)
 
         members: list[LineageMember] = []
@@ -531,6 +649,7 @@ def build_families(
                 root_image_id=root_member.image_id,
                 root_file_name=root_member.file_name,
                 members=members,
+                links=links,
                 total_bytes=total_bytes,
                 redundant_bytes=redundant_bytes,
                 max_depth=max(m.depth for m in members),

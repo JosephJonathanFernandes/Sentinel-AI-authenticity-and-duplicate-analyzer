@@ -92,6 +92,19 @@ def render_lineage_page() -> None:
     st.markdown("### Members")
     st.dataframe(family.as_rows(), use_container_width=True, hide_index=True)
 
+    if family.links:
+        st.markdown("### Family links")
+        st.caption(
+            "Discovery edges used to traverse the family from the canonical "
+            "reference (shortest-hop BFS tree, exact matches preferred when "
+            "both exact and near links exist for a pair)."
+        )
+        st.dataframe(
+            family.as_link_rows(),
+            use_container_width=True,
+            hide_index=True,
+        )
+
     st.markdown("### Relative signal details")
     for member in family.members:
         title = (

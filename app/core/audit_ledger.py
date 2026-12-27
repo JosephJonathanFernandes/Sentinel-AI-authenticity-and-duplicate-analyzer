@@ -46,6 +46,10 @@ from ..database import models, repository as repo
 GENESIS_HASH = "0" * 64
 
 
+class AuditSnapshotError(ValueError):
+    """Raised when an exported audit-ledger snapshot cannot be verified."""
+
+
 # ---------------------------------------------------------------------------
 # Canonical serialisation
 # ---------------------------------------------------------------------------
@@ -243,6 +247,45 @@ class LedgerVerification:
         }
 
 
+@dataclass
+class SnapshotVerification:
+    """Result of verifying an exported ledger snapshot offline."""
+
+    valid: bool = True
+    chain_valid: bool = True
+    signatures_valid: bool = True
+    metadata_valid: bool = True
+    entries_checked: int = 0
+    last_hash: str = GENESIS_HASH
+    exported_at: Optional[str] = None
+    claimed_status: Optional[str] = None
+    claimed_valid: Optional[bool] = None
+    problems: list[str] = field(default_factory=list)
+    invalid_signature_sequences: list[int] = field(default_factory=list)
+    hash_mismatch_sequences: list[int] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        return "verified" if self.valid else "invalid"
+
+    def as_dict(self) -> dict:
+        return {
+            "valid": self.valid,
+            "status": self.status,
+            "chain_valid": self.chain_valid,
+            "signatures_valid": self.signatures_valid,
+            "metadata_valid": self.metadata_valid,
+            "entries_checked": self.entries_checked,
+            "last_hash": self.last_hash,
+            "exported_at": self.exported_at,
+            "claimed_status": self.claimed_status,
+            "claimed_valid": self.claimed_valid,
+            "problems": list(self.problems),
+            "invalid_signature_sequences": list(self.invalid_signature_sequences),
+            "hash_mismatch_sequences": list(self.hash_mismatch_sequences),
+        }
+
+
 # ---------------------------------------------------------------------------
 # Ledger
 # ---------------------------------------------------------------------------
@@ -427,3 +470,249 @@ class AuditLedger:
 def ledger_status(session: Session, *, secret: Optional[bytes] = None) -> dict:
     """Convenience helper for API/UI status calls."""
     return AuditLedger(session, secret=secret).status()
+
+
+# ---------------------------------------------------------------------------
+# Standalone snapshot verification
+# ---------------------------------------------------------------------------
+def _verification_secret(
+    secret: Optional[bytes], key_path: Optional[Path] = None
+) -> bytes:
+    """Resolve a signing key for offline verification without creating one."""
+    if secret is not None:
+        return bytes(secret)
+    env_value = os.environ.get("SENTINEL_AUDIT_KEY")
+    if env_value:
+        return env_value.encode("utf-8")
+    path = Path(key_path) if key_path is not None else AUDIT_KEY_PATH
+    if path.exists():
+        return path.read_bytes()
+    raise AuditSnapshotError(
+        "No audit key is available to verify snapshot signatures. Provide "
+        "SENTINEL_AUDIT_KEY or the local .audit_key file used at export time."
+    )
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_optional_str(value) -> bool:
+    return value is None or isinstance(value, str)
+
+
+_SNAPSHOT_REQUIRED_KEYS = (
+    "sequence",
+    "action_id",
+    "action_type",
+    "image_id",
+    "source_path",
+    "destination_path",
+    "details",
+    "action_created_at",
+    "prev_hash",
+    "entry_hash",
+    "signature",
+)
+
+
+def verify_exported_ledger(
+    source: Path | str | dict,
+    *,
+    secret: Optional[bytes] = None,
+    key_path: Optional[Path] = None,
+) -> SnapshotVerification:
+    """Verify an exported ledger JSON snapshot without the live database.
+
+    Recomputes every entry's canonical hash and HMAC signature, checks
+    sequence numbers and chain links from the genesis hash, and checks the
+    snapshot's own metadata (entry count, last hash, genesis hash, and the
+    embedded verification block) for consistency.  Source-action integrity
+    cannot be checked offline because exported snapshots do not contain the
+    ``user_actions`` table.
+    """
+    if isinstance(source, (str, Path)):
+        path = Path(source)
+        if not path.exists() or not path.is_file():
+            raise AuditSnapshotError(f"Snapshot file not found: {path}")
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise AuditSnapshotError(f"Could not read snapshot: {exc}") from exc
+        try:
+            payload = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise AuditSnapshotError(f"Snapshot is not valid JSON: {exc}") from exc
+    else:
+        payload = source
+
+    if not isinstance(payload, dict):
+        raise AuditSnapshotError("Snapshot root must be a JSON object.")
+    entries = payload.get("entries")
+    if not isinstance(entries, list):
+        raise AuditSnapshotError("Snapshot must contain an 'entries' list.")
+
+    verification = SnapshotVerification(
+        entries_checked=len(entries),
+        exported_at=(
+            payload.get("exported_at")
+            if isinstance(payload.get("exported_at"), str)
+            else None
+        ),
+    )
+    signing_key = _verification_secret(secret, key_path)
+
+    if payload.get("genesis_hash") != GENESIS_HASH:
+        verification.metadata_valid = False
+        verification.problems.append(
+            "Snapshot genesis_hash does not match the expected genesis hash."
+        )
+
+    entry_count = payload.get("entry_count")
+    if not _is_int(entry_count) or entry_count != len(entries):
+        verification.metadata_valid = False
+        verification.problems.append(
+            f"Snapshot entry_count ({entry_count!r}) does not match the "
+            f"{len(entries)} entries present."
+        )
+
+    embedded = payload.get("verification")
+    if not isinstance(embedded, dict):
+        verification.metadata_valid = False
+        verification.problems.append(
+            "Snapshot is missing its embedded verification block."
+        )
+    else:
+        claimed_status = embedded.get("status")
+        if isinstance(claimed_status, str):
+            verification.claimed_status = claimed_status
+        claimed_valid = embedded.get("valid")
+        if isinstance(claimed_valid, bool):
+            verification.claimed_valid = claimed_valid
+        embedded_checked = embedded.get("entries_checked")
+        if not _is_int(embedded_checked) or embedded_checked != len(entries):
+            verification.metadata_valid = False
+            verification.problems.append(
+                "Embedded verification entries_checked does not match the "
+                f"{len(entries)} entries present."
+            )
+
+    running_prev = GENESIS_HASH
+    for index, raw_entry in enumerate(entries):
+        expected_sequence = index + 1
+        if not isinstance(raw_entry, dict):
+            verification.chain_valid = False
+            verification.signatures_valid = False
+            verification.problems.append(
+                f"Snapshot entry {expected_sequence} is not a JSON object."
+            )
+            running_prev = ""
+            continue
+        missing = [
+            key for key in _SNAPSHOT_REQUIRED_KEYS if key not in raw_entry
+        ]
+        if missing:
+            verification.chain_valid = False
+            verification.signatures_valid = False
+            verification.problems.append(
+                f"Malformed snapshot entry {expected_sequence}: missing "
+                f"{', '.join(missing)}."
+            )
+            candidate = raw_entry.get("entry_hash")
+            running_prev = candidate if isinstance(candidate, str) else ""
+            continue
+
+        sequence = raw_entry["sequence"]
+        action_id = raw_entry["action_id"]
+        action_type = raw_entry["action_type"]
+        image_id = raw_entry["image_id"]
+        source_path = raw_entry["source_path"]
+        destination_path = raw_entry["destination_path"]
+        details = raw_entry["details"]
+        action_created_at = raw_entry["action_created_at"]
+        prev_hash = raw_entry["prev_hash"]
+        entry_hash = raw_entry["entry_hash"]
+        signature = raw_entry["signature"]
+        well_typed = (
+            _is_int(sequence)
+            and _is_int(action_id)
+            and isinstance(action_type, str)
+            and (image_id is None or _is_int(image_id))
+            and _is_optional_str(source_path)
+            and _is_optional_str(destination_path)
+            and _is_optional_str(details)
+            and _is_optional_str(action_created_at)
+            and isinstance(prev_hash, str)
+            and isinstance(entry_hash, str)
+            and isinstance(signature, str)
+        )
+        if not well_typed:
+            verification.chain_valid = False
+            verification.signatures_valid = False
+            verification.problems.append(
+                f"Malformed snapshot entry {expected_sequence}: field types "
+                "are invalid."
+            )
+            running_prev = entry_hash if isinstance(entry_hash, str) else ""
+            continue
+
+        if sequence != expected_sequence:
+            verification.chain_valid = False
+            verification.problems.append(
+                f"Sequence gap: expected {expected_sequence}, found {sequence}."
+            )
+        if prev_hash != running_prev:
+            verification.chain_valid = False
+            verification.problems.append(
+                f"Broken chain link at sequence {sequence}."
+            )
+
+        canonical = _canonical_values(
+            sequence=sequence,
+            action_id=action_id,
+            action_type=action_type,
+            image_id=image_id,
+            source_path=source_path,
+            destination_path=destination_path,
+            details=details,
+            action_created_at=action_created_at,
+            prev_hash=prev_hash,
+        )
+        expected_hash = _digest(canonical)
+        if not hmac.compare_digest(
+            entry_hash.encode("utf-8"), expected_hash.encode("utf-8")
+        ):
+            verification.chain_valid = False
+            verification.hash_mismatch_sequences.append(sequence)
+            verification.problems.append(
+                f"Entry hash mismatch at sequence {sequence}."
+            )
+        expected_signature = _sign(signing_key, canonical)
+        if not hmac.compare_digest(
+            signature.encode("utf-8"), expected_signature.encode("utf-8")
+        ):
+            verification.signatures_valid = False
+            verification.invalid_signature_sequences.append(sequence)
+            verification.problems.append(
+                f"Invalid signature at sequence {sequence}."
+            )
+        running_prev = entry_hash
+
+    verification.last_hash = running_prev
+    if payload.get("last_hash") != running_prev:
+        verification.metadata_valid = False
+        verification.problems.append(
+            "Snapshot last_hash does not match the final entry hash."
+        )
+    if isinstance(embedded, dict) and embedded.get("last_hash") != running_prev:
+        verification.metadata_valid = False
+        verification.problems.append(
+            "Embedded verification last_hash does not match the final entry hash."
+        )
+
+    verification.valid = (
+        verification.chain_valid
+        and verification.signatures_valid
+        and verification.metadata_valid
+    )
+    return verification

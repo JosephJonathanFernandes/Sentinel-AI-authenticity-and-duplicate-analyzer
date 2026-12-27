@@ -16,6 +16,7 @@ from streamlit.testing.v1 import AppTest
 import sentinel.app.core.audit_ledger as audit_ledger_module
 import sentinel.app.core.backup as backup_module
 import sentinel.app.core.file_manager as file_manager_module
+import sentinel.app.ui.audit_page as audit_page_module
 import sentinel.app.ui.common as ui_common
 from sentinel.app.core.image_loader import get_basic_info
 from sentinel.app.database import repository as repo
@@ -87,6 +88,8 @@ def test_new_dashboard_pages_render(tmp_path, monkeypatch):
     monkeypatch.setattr(
         audit_ledger_module, "AUDIT_KEY_PATH", tmp_path / ".audit_key"
     )
+    reports_dir = tmp_path / "reports"
+    monkeypatch.setattr(audit_page_module, "REPORTS_DIR", reports_dir)
 
     try:
         at = AppTest.from_function(_run_dashboard, default_timeout=60)
@@ -132,5 +135,26 @@ def test_new_dashboard_pages_render(tmp_path, monkeypatch):
         assert not at.exception
         assert any("Anchored 1 new action" in s.value for s in at.success)
         assert any("Ledger verified" in s.value for s in at.success)
+
+        # Export a snapshot and verify it standalone from the page.
+        export_buttons = [
+            b for b in at.button if "Export ledger snapshot" in b.label
+        ]
+        assert export_buttons
+        export_buttons[0].click().run()
+        assert not at.exception
+        assert any("Ledger snapshot exported" in s.value for s in at.success)
+        snapshots = sorted(reports_dir.glob("audit-ledger-*.json"))
+        assert snapshots
+        snapshot_inputs = [
+            t for t in at.text_input if t.label == "Snapshot JSON path"
+        ]
+        assert snapshot_inputs
+        snapshot_inputs[0].set_value(str(snapshots[-1])).run()
+        verify_buttons = [b for b in at.button if "Verify snapshot" in b.label]
+        assert verify_buttons
+        verify_buttons[0].click().run()
+        assert not at.exception
+        assert any("Snapshot verified" in s.value for s in at.success)
     finally:
         ui_common._get_engine.clear()

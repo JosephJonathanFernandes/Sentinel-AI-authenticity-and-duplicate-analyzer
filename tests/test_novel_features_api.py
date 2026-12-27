@@ -82,6 +82,19 @@ def test_lineage_payload_and_audit_api(client):
     assert set(relations) == {"root.png", "copy.png"}
     assert set(relations.values()) == {"canonical_root", "exact_copy"}
     assert family["members"][0]["relation"] == "canonical_root"
+    assert family["link_count"] == 1
+    assert len(family["links"]) == 1
+    link = family["links"][0]
+    assert link["source_file_name"] == family["root_file_name"]
+    assert link["target_file_name"] != family["root_file_name"]
+    assert {link["source_file_name"], link["target_file_name"]} == {
+        "root.png",
+        "copy.png",
+    }
+    assert link["kind"] == "exact"
+    assert link["method"] == "sha256"
+    assert link["similarity_score"] == 1.0
+    assert link["hamming_distance"] == 0
 
     root_id = by_name["root.png"]["id"]
     other_id = by_name["other.png"]["id"]
@@ -165,6 +178,45 @@ def test_lineage_payload_and_audit_api(client):
     assert export_path.exists()
     exported_json = json.loads(export_path.read_text(encoding="utf-8"))
     assert exported_json["verification"]["valid"] is True
+
+    # Standalone verification of the exported snapshot.
+    verified_export = http.get(
+        "/audit/verify-export", params={"path": str(export_path)}
+    )
+    assert verified_export.status_code == 200
+    verified_body = verified_export.json()
+    assert verified_body["valid"] is True
+    assert verified_body["status"] == "verified"
+    assert verified_body["entries_checked"] == 2
+    assert verified_body["last_hash"] == export_body["last_hash"]
+    assert verified_body["problems"] == []
+
+    tampered_snapshot = tmp_path / "exports" / "audit-tampered.json"
+    tampered_data = json.loads(export_path.read_text(encoding="utf-8"))
+    tampered_data["entries"][0]["details"] = "rewritten export"
+    tampered_snapshot.write_text(json.dumps(tampered_data), encoding="utf-8")
+    bad_export = http.get(
+        "/audit/verify-export", params={"path": str(tampered_snapshot)}
+    )
+    assert bad_export.status_code == 200
+    bad_body = bad_export.json()
+    assert bad_body["valid"] is False
+    assert bad_body["status"] == "invalid"
+    assert bad_body["hash_mismatch_sequences"] == [1]
+    assert bad_body["invalid_signature_sequences"] == [1]
+
+    malformed_snapshot = tmp_path / "exports" / "malformed.json"
+    malformed_snapshot.write_text("{not json", encoding="utf-8")
+    malformed = http.get(
+        "/audit/verify-export", params={"path": str(malformed_snapshot)}
+    )
+    assert malformed.status_code == 400
+    assert "not valid JSON" in malformed.json()["detail"]
+    missing_snapshot = http.get(
+        "/audit/verify-export",
+        params={"path": str(tmp_path / "exports" / "missing.json")},
+    )
+    assert missing_snapshot.status_code == 404
 
     # Tamper with the SQLite audit row directly; verification must fail.
     import sqlite3

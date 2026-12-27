@@ -9,7 +9,9 @@ import pytest
 from sentinel.app.core.audit_ledger import (
     GENESIS_HASH,
     AuditLedger,
+    AuditSnapshotError,
     ledger_status,
+    verify_exported_ledger,
 )
 from sentinel.app.database import models, repository as repo
 from sentinel.app.database.database import create_engine_for, get_session, init_db
@@ -286,3 +288,151 @@ def test_ledger_status_helper(engine):
         assert ledger_status_after["entry_count"] == 1
         assert ledger_status_after["verification"]["status"] == "verified"
         assert ledger_status_after["last_hash"] != GENESIS_HASH
+
+
+def _export_snapshot(engine, tmp_path, count: int = 2):
+    with get_session(engine) as session:
+        _add_actions(session, count)
+    export_path = tmp_path / "exports" / "ledger.json"
+    with get_session(engine) as session:
+        ledger = AuditLedger(session, secret=SECRET)
+        ledger.sync()
+        _written, payload = ledger.export(export_path)
+    return export_path, payload
+
+
+def test_verify_exported_ledger_valid_snapshot(engine, tmp_path):
+    export_path, payload = _export_snapshot(engine, tmp_path)
+
+    result = verify_exported_ledger(export_path, secret=SECRET)
+
+    assert result.valid is True
+    assert result.status == "verified"
+    assert result.chain_valid is True
+    assert result.signatures_valid is True
+    assert result.metadata_valid is True
+    assert result.entries_checked == 2
+    assert result.last_hash == payload["last_hash"]
+    assert result.exported_at == payload["exported_at"]
+    assert result.claimed_status == "verified"
+    assert result.claimed_valid is True
+    assert result.problems == []
+    assert result.invalid_signature_sequences == []
+    assert result.hash_mismatch_sequences == []
+    assert result.as_dict()["status"] == "verified"
+
+    key_path = tmp_path / "separate.key"
+    key_path.write_bytes(SECRET)
+    via_key_file = verify_exported_ledger(export_path, key_path=key_path)
+    assert via_key_file.valid is True
+
+    wrong_key = verify_exported_ledger(export_path, secret=b"wrong-key")
+    assert wrong_key.valid is False
+    assert wrong_key.status == "invalid"
+    assert wrong_key.chain_valid is True
+    assert wrong_key.signatures_valid is False
+    assert wrong_key.metadata_valid is True
+    assert wrong_key.invalid_signature_sequences == [1, 2]
+    assert all("Invalid signature" in problem for problem in wrong_key.problems)
+
+
+def test_verify_exported_ledger_detects_entry_tampering(engine, tmp_path):
+    export_path, _payload = _export_snapshot(engine, tmp_path)
+    data = json.loads(export_path.read_text(encoding="utf-8"))
+
+    data["entries"][0]["details"] = "rewritten in exported JSON"
+    tampered = verify_exported_ledger(data, secret=SECRET)
+
+    assert tampered.valid is False
+    assert tampered.chain_valid is False
+    assert tampered.signatures_valid is False
+    assert tampered.hash_mismatch_sequences == [1]
+    assert tampered.invalid_signature_sequences == [1]
+    assert any("hash mismatch" in p.lower() for p in tampered.problems)
+    assert any("Invalid signature at sequence 1" in p for p in tampered.problems)
+
+    # Changing an earlier stored entry hash breaks the link to the following
+    # entry; the claimed last hash still matches the final entry hash.
+    data = json.loads(export_path.read_text(encoding="utf-8"))
+    data["entries"][0]["entry_hash"] = "f" * 64
+    broken_chain = verify_exported_ledger(data, secret=SECRET)
+
+    assert broken_chain.valid is False
+    assert broken_chain.chain_valid is False
+    assert broken_chain.metadata_valid is True
+    assert broken_chain.hash_mismatch_sequences == [1]
+    assert any("Broken chain link at sequence 2" in p for p in broken_chain.problems)
+
+    # Changing the final entry hash also makes the claimed last hash
+    # inconsistent with the chain tip.
+    data = json.loads(export_path.read_text(encoding="utf-8"))
+    data["entries"][-1]["entry_hash"] = "e" * 64
+    broken_tip = verify_exported_ledger(data, secret=SECRET)
+
+    assert broken_tip.valid is False
+    assert broken_tip.chain_valid is False
+    assert broken_tip.hash_mismatch_sequences == [2]
+    assert broken_tip.metadata_valid is False
+    assert any("last_hash" in p for p in broken_tip.problems)
+
+
+def test_verify_exported_ledger_detects_metadata_and_shape_problems(engine, tmp_path):
+    export_path, _payload = _export_snapshot(engine, tmp_path)
+    data = json.loads(export_path.read_text(encoding="utf-8"))
+
+    bad_meta = json.loads(json.dumps(data))
+    bad_meta["entry_count"] = 99
+    bad_meta["last_hash"] = "0" * 64
+    bad_meta.pop("verification")
+    result = verify_exported_ledger(bad_meta, secret=SECRET)
+
+    assert result.valid is False
+    assert result.chain_valid is True
+    assert result.signatures_valid is True
+    assert result.metadata_valid is False
+    assert any("entry_count" in p for p in result.problems)
+    assert any("last_hash" in p for p in result.problems)
+    assert any("verification block" in p for p in result.problems)
+
+    missing_field = json.loads(json.dumps(data))
+    del missing_field["entries"][0]["signature"]
+    missing_result = verify_exported_ledger(missing_field, secret=SECRET)
+    assert missing_result.valid is False
+    assert missing_result.signatures_valid is False
+    assert any("missing signature" in p for p in missing_result.problems)
+
+    deleted_entry = json.loads(json.dumps(data))
+    deleted_entry["entries"] = deleted_entry["entries"][1:]
+    deleted_result = verify_exported_ledger(deleted_entry, secret=SECRET)
+    assert deleted_result.valid is False
+    assert deleted_result.chain_valid is False
+    assert deleted_result.metadata_valid is False
+    assert any("Sequence gap" in p for p in deleted_result.problems)
+
+
+def test_verify_exported_ledger_rejects_unreadable_input_without_creating_key(
+    engine, tmp_path, monkeypatch
+):
+    export_path, _payload = _export_snapshot(engine, tmp_path)
+
+    impossible_key = tmp_path / "keys" / "missing.key"
+    monkeypatch.delenv("SENTINEL_AUDIT_KEY", raising=False)
+    monkeypatch.setattr(
+        "sentinel.app.core.audit_ledger.AUDIT_KEY_PATH", impossible_key
+    )
+    with pytest.raises(AuditSnapshotError, match="No audit key"):
+        verify_exported_ledger(export_path)
+    assert not impossible_key.exists()
+
+    with pytest.raises(AuditSnapshotError, match="not found"):
+        verify_exported_ledger(tmp_path / "nope.json", secret=SECRET)
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not json", encoding="utf-8")
+    with pytest.raises(AuditSnapshotError, match="not valid JSON"):
+        verify_exported_ledger(bad_json, secret=SECRET)
+
+    with pytest.raises(AuditSnapshotError, match="JSON object"):
+        verify_exported_ledger([1, 2], secret=SECRET)
+    with pytest.raises(AuditSnapshotError, match="entries"):
+        verify_exported_ledger({"entries": "not-a-list"}, secret=SECRET)

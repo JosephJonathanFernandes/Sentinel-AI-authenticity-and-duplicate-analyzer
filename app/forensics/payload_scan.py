@@ -16,6 +16,9 @@ Safety & honesty rules
   natural and compressed images. Neither is proof of malicious intent,
   steganography, or AI generation.
 * **Bounded memory.** Only a limited head/tail window of large files is read.
+* **Structural parsing first.** For files within the scan window, JPEG, PNG,
+  GIF, and classic TIFF containers are parsed structurally so that marker-like
+  bytes inside appended data cannot masquerade as the real container trailer.
 """
 
 from __future__ import annotations
@@ -164,33 +167,318 @@ def _detect_format(head: bytes, suffix: str = "") -> Optional[str]:
     return None
 
 
+def _png_structural_end(data: bytes) -> Optional[int]:
+    """Walk PNG chunks from the signature and return the offset past IEND."""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    total = len(data)
+    pos = 8
+    while pos + 12 <= total:
+        length = int.from_bytes(data[pos : pos + 4], "big")
+        chunk_type = data[pos + 4 : pos + 8]
+        chunk_end = pos + 12 + length
+        if chunk_end > total:
+            return None
+        if chunk_type == b"IEND":
+            return chunk_end if length == 0 else None
+        pos = chunk_end
+    return None
+
+
+def _jpeg_structural_end(data: bytes) -> Optional[int]:
+    """Walk JPEG markers and entropy-coded scans to the real EOI marker."""
+    total = len(data)
+    if total < 4 or data[:2] != b"\xff\xd8":
+        return None
+    pos = 2
+    while pos < total:
+        if data[pos] != 0xFF:
+            return None
+        # Skip fill bytes before the marker code.
+        while pos < total and data[pos] == 0xFF:
+            pos += 1
+        if pos >= total:
+            return None
+        marker = data[pos]
+        pos += 1
+        if marker == 0xD9:  # EOI
+            return pos
+        # Standalone markers without a length field.
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:
+            continue
+        if pos + 2 > total:
+            return None
+        segment_length = int.from_bytes(data[pos : pos + 2], "big")
+        if segment_length < 2 or pos + segment_length > total:
+            return None
+        pos += segment_length
+        if marker != 0xDA:  # not SOS
+            continue
+        # Entropy-coded scan data: skip stuffed 0xFF 0x00 and RST markers
+        # until the next real marker segment begins.
+        while pos < total:
+            marker_pos = data.find(b"\xff", pos)
+            if marker_pos < 0:
+                return None
+            scan = marker_pos + 1
+            while scan < total and data[scan] == 0xFF:
+                scan += 1
+            if scan >= total:
+                return None
+            code = data[scan]
+            if code == 0x00 or 0xD0 <= code <= 0xD7:
+                pos = scan + 1
+                continue
+            pos = scan - 1
+            break
+    return None
+
+
+def _gif_structural_end(data: bytes) -> Optional[int]:
+    """Walk GIF blocks and return the offset just past the 0x3B trailer."""
+    total = len(data)
+    if total < 13 or not data.startswith((b"GIF87a", b"GIF89a")):
+        return None
+
+    def skip_subblocks(pos: int) -> Optional[int]:
+        while True:
+            if pos >= total:
+                return None
+            size = data[pos]
+            pos += 1
+            if size == 0:
+                return pos
+            pos += size
+            if pos > total:
+                return None
+
+    packed = data[10]
+    pos = 13
+    if packed & 0x80:
+        pos += 3 * (1 << ((packed & 0x07) + 1))
+    if pos > total:
+        return None
+    while pos < total:
+        block = data[pos]
+        if block == 0x3B:  # trailer
+            return pos + 1
+        if block == 0x21:  # extension: introducer + label + sub-blocks
+            if pos + 2 > total:
+                return None
+            pos = skip_subblocks(pos + 2)
+            if pos is None:
+                return None
+        elif block == 0x2C:  # image descriptor
+            if pos + 10 > total:
+                return None
+            packed_image = data[pos + 9]
+            pos += 10
+            if packed_image & 0x80:
+                pos += 3 * (1 << ((packed_image & 0x07) + 1))
+            if pos >= total:
+                return None
+            pos += 1  # LZW minimum code size
+            pos = skip_subblocks(pos)
+            if pos is None:
+                return None
+        else:
+            return None
+    return None
+
+
+_TIFF_TYPE_SIZES = {
+    1: 1,
+    2: 1,
+    3: 2,
+    4: 4,
+    5: 8,
+    6: 1,
+    7: 1,
+    8: 2,
+    9: 4,
+    10: 8,
+    11: 4,
+    12: 8,
+    13: 4,
+    16: 8,
+    17: 8,
+    18: 8,
+}
+_TIFF_IFD_POINTER_TAGS = {330, 34665, 34853, 40965}
+_TIFF_VALUE_TAGS = {273, 279, 324, 325} | _TIFF_IFD_POINTER_TAGS
+
+
+def _tiff_structural_end(data: bytes) -> Optional[int]:
+    """Estimate the end of referenced TIFF data from classic IFD metadata.
+
+    TIFF has no end-of-file marker.  The highest referenced end among IFD
+    tables, out-of-line tag values, and strip/tile payloads is the best
+    structural boundary available; bytes beyond it are reported as trailing
+    observations.
+    """
+    total = len(data)
+    if total < 8:
+        return None
+    if data[:2] == b"II":
+        endian = "little"
+    elif data[:2] == b"MM":
+        endian = "big"
+    else:
+        return None
+    if int.from_bytes(data[2:4], endian) != 42:  # classic TIFF only
+        return None
+
+    def u16(pos: int) -> int:
+        return int.from_bytes(data[pos : pos + 2], endian)
+
+    def u32(pos: int) -> int:
+        return int.from_bytes(data[pos : pos + 4], endian)
+
+    def read_ints(pos: int, typ: int, count: int) -> list[int]:
+        if count <= 0 or count > 100_000:
+            return []
+        if typ == 1:
+            width = 1
+        elif typ == 3:
+            width = 2
+        elif typ in (4, 13):
+            width = 4
+        elif typ in (16, 18):
+            width = 8
+        else:
+            return []
+        if pos + count * width > total:
+            return []
+        return [
+            int.from_bytes(
+                data[pos + index * width : pos + (index + 1) * width], endian
+            )
+            for index in range(count)
+        ]
+
+    first_ifd = u32(4)
+    if first_ifd < 8 or first_ifd >= total:
+        return None
+
+    max_end = 8
+    pending: list[int] = [first_ifd]
+    visited: set[int] = set()
+    while pending and len(visited) < 128:
+        offset = pending.pop(0)
+        if offset == 0 or offset in visited:
+            continue
+        visited.add(offset)
+        if offset < 8 or offset + 2 > total:
+            max_end = max(max_end, offset + 2)
+            continue
+        entry_count = u16(offset)
+        if entry_count > 10_000:
+            return None
+        table_end = offset + 2 + entry_count * 12 + 4
+        max_end = max(max_end, table_end)
+        if table_end > total:
+            continue
+
+        strip_offsets: list[int] = []
+        strip_counts: list[int] = []
+        tile_offsets: list[int] = []
+        tile_counts: list[int] = []
+        for index in range(entry_count):
+            entry = offset + 2 + index * 12
+            tag = u16(entry)
+            typ = u16(entry + 2)
+            count = u32(entry + 4)
+            size = _TIFF_TYPE_SIZES.get(typ)
+            if size is None or count == 0 or count > 10_000_000:
+                continue
+            byte_length = count * size
+            if byte_length <= 4:
+                value_pos = entry + 8
+            else:
+                value_pos = u32(entry + 8)
+                max_end = max(max_end, value_pos + byte_length)
+            if tag not in _TIFF_VALUE_TAGS:
+                continue
+            values = read_ints(value_pos, typ, count)
+            if not values:
+                continue
+            if tag == 273:
+                strip_offsets = values
+            elif tag == 279:
+                strip_counts = values
+            elif tag == 324:
+                tile_offsets = values
+            elif tag == 325:
+                tile_counts = values
+            elif tag == 330:
+                pending.extend(value for value in values if value)
+            else:
+                pending.append(values[0])
+
+        for offsets, counts in (
+            (strip_offsets, strip_counts),
+            (tile_offsets, tile_counts),
+        ):
+            for index, start in enumerate(offsets):
+                if index < len(counts) and counts[index] > 0:
+                    max_end = max(max_end, start + counts[index])
+                else:
+                    max_end = max(max_end, start)
+
+        next_ifd = u32(table_end - 4)
+        if next_ifd:
+            pending.append(next_ifd)
+    return max_end if max_end > 0 else None
+
+
 def _find_trailer_end(
     fmt: Optional[str], data: bytes, base_offset: int, head: bytes
 ) -> Optional[int]:
     """Return the absolute byte offset just past the container trailer.
 
     ``data`` may be the whole file or a tail window starting at ``base_offset``.
+    When the whole file is in memory, structurally parsed containers are
+    preferred so marker-like bytes in appended data do not fool detection.
     """
+    if base_offset == 0:
+        structural_end: Optional[int] = None
+        if fmt == "png":
+            structural_end = _png_structural_end(data)
+        elif fmt == "jpeg":
+            structural_end = _jpeg_structural_end(data)
+        elif fmt == "gif":
+            structural_end = _gif_structural_end(data)
+        elif fmt == "tiff":
+            structural_end = _tiff_structural_end(data)
+        if structural_end is not None:
+            return structural_end
+
     if fmt == "jpeg":
         idx = data.rfind(b"\xff\xd9")
         return base_offset + idx + 2 if idx >= 0 else None
     if fmt == "png":
         idx = data.rfind(b"IEND")
         end = idx + 8  # 4-byte type + 4-byte CRC after the length
-        return base_offset + end if idx >= 0 and end <= len(data) else None
+        if (
+            idx >= 4
+            and end <= len(data)
+            and data[idx - 4 : idx] == b"\x00\x00\x00\x00"
+        ):
+            return base_offset + end
+        return None
     if fmt == "gif":
         idx = data.rfind(b"\x3b")
         return base_offset + idx + 1 if idx >= 0 else None
     if fmt == "bmp":
         if len(head) >= 6:
             declared = int.from_bytes(head[2:6], "little")
-            if 0 < declared <= len(data) + base_offset:
+            if declared >= 26:
                 return declared
         return None
     if fmt == "webp":
         if len(head) >= 8:
             declared = int.from_bytes(head[4:8], "little") + 8
-            if 0 < declared <= len(data) + base_offset:
+            if declared >= 12:
                 return declared
         return None
     return None
@@ -312,7 +600,9 @@ def scan_payload(
                 data = handle.read()
                 base_offset = 0
             else:
-                tail_len = min(LARGE_FILE_TAIL_BYTES, result.size_bytes)
+                tail_len = min(
+                    LARGE_FILE_TAIL_BYTES, max(1, max_bytes), result.size_bytes
+                )
                 handle.seek(result.size_bytes - tail_len)
                 data = handle.read(tail_len)
                 base_offset = result.size_bytes - tail_len
@@ -328,7 +618,7 @@ def scan_payload(
     if result.scan_truncated:
         result.notes.append(
             "File is larger than the scan window; only the head and the last "
-            f"{LARGE_FILE_TAIL_BYTES // (1024 * 1024)} MB were inspected."
+            f"{len(data)} byte(s) (tail window) were inspected."
         )
 
     trailer_end = _find_trailer_end(
@@ -340,6 +630,11 @@ def scan_payload(
         if result.detected_format is None:
             result.notes.append(
                 "Unrecognized container format; trailer boundary could not be determined."
+            )
+        elif result.detected_format == "tiff":
+            result.notes.append(
+                "TIFF has no end-of-file marker; the logical end can only be "
+                "derived by parsing the full file structure."
             )
         else:
             result.notes.append(
@@ -354,12 +649,14 @@ def scan_payload(
                 "inspected window was searched for signatures."
             )
             trailing = data
+            trailing_base = base_offset
         else:
             trailing = data[trailing_start_in_data:]
-        result.trailing_zero_padding = bool(trailing) and all(
-            byte == 0 for byte in trailing[:4096]
-        ) and len(trailing) <= 4096
-        result.signatures = find_signatures(trailing, base_offset=trailer_end)
+            trailing_base = trailer_end
+            result.trailing_zero_padding = bool(trailing) and (
+                trailing.count(0) == len(trailing)
+            )
+        result.signatures = find_signatures(trailing, base_offset=trailing_base)
         result.anomalies.append(
             f"{result.trailing_bytes} byte(s) of appended data after the "
             f"end of the {result.detected_format.upper()} stream "
@@ -367,8 +664,8 @@ def scan_payload(
         )
     elif trailer_end > result.size_bytes:
         result.notes.append(
-            "Container header declares a size larger than the file on disk "
-            "(truncated file or unusual padding)."
+            "Container structure extends beyond the end of the file on disk "
+            "(truncated file or unusual layout)."
         )
         result.risk_level = "low"
 

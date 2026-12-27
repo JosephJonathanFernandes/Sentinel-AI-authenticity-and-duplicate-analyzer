@@ -118,6 +118,31 @@ def test_family_reconstruction_and_root_selection(engine, tmp_path):
     # The isolated image is not a family.
     assert ids["lonely"] not in {m.image_id for m in family.members}
 
+    # Discovery links follow the shortest-hop BFS tree from the root and
+    # carry the edge kind/method metadata.
+    link_triples = {
+        (link.source_file_name, link.target_file_name, link.kind)
+        for link in family.links
+    }
+    assert link_triples == {
+        ("root.png", "copy.png", "exact"),
+        ("root.png", "crop_wide.png", "near"),
+        ("copy.png", "down_200.png", "near"),
+    }
+    exact_link = next(link for link in family.links if link.kind == "exact")
+    assert exact_link.method == "sha256"
+    assert exact_link.similarity_score == 1.0
+    assert exact_link.hamming_distance == 0
+    near_link = next(
+        link
+        for link in family.links
+        if link.source_file_name == "copy.png"
+        and link.target_file_name == "down_200.png"
+    )
+    assert near_link.method == "phash+orb"
+    assert near_link.similarity_score == pytest.approx(0.93)
+    assert near_link.hamming_distance == 2
+
 
 def test_member_relations_depth_and_signals(engine, tmp_path):
     ids = _seed_family(engine, tmp_path)
@@ -183,9 +208,62 @@ def test_family_serialisation_and_limit(engine, tmp_path):
     assert payload["root_image_id"] == families[0].root_image_id
     assert len(payload["members"]) == 4
     assert payload["members"][0]["relation"] == "canonical_root"
+    assert payload["link_count"] == len(payload["links"]) == 3
+    assert set(payload["links"][0]) >= {
+        "source_image_id",
+        "target_image_id",
+        "kind",
+        "method",
+        "similarity_score",
+        "hamming_distance",
+    }
+    link_rows = families[0].as_link_rows()
+    assert len(link_rows) == 3
+    assert {"From", "To", "Kind", "Method", "Similarity", "Hamming"} <= set(
+        link_rows[0]
+    )
     assert len(rows) == 4
     assert rows[0]["Role"] == "Canonical Root"
     assert no_family_match == []
+
+
+def test_exact_link_wins_over_near_edge_for_same_pair(engine, tmp_path):
+    folder = tmp_path / "pair"
+    first_path = _save(folder / "first.png", (80, 80), (5, 6, 7))
+    second_path = folder / "second.png"
+    second_path.write_bytes(first_path.read_bytes())
+
+    with get_session(engine) as session:
+        first = _store(session, first_path)
+        second = _store(session, second_path)
+        group = repo.create_exact_group(
+            session,
+            sha256=first.sha256,
+            file_count=2,
+            total_size_bytes=first.size_bytes + second.size_bytes,
+            redundant_size_bytes=second.size_bytes,
+        )
+        repo.add_exact_member(session, group, first, is_primary=True)
+        repo.add_exact_member(session, group, second, is_primary=False)
+        repo.add_near_duplicate_edge(
+            session,
+            first,
+            second,
+            similarity_score=0.75,
+            hamming_distance=9,
+            method="phash",
+        )
+        session.commit()
+
+    with get_session(engine) as session:
+        family = build_families(session)[0]
+
+    assert len(family.links) == 1
+    link = family.links[0]
+    assert link.kind == "exact"
+    assert link.method == "sha256"
+    assert link.similarity_score == 1.0
+    assert link.hamming_distance == 0
 
 
 def test_same_dimensions_format_change_and_smaller_variant(engine, tmp_path):
