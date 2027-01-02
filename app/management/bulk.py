@@ -7,6 +7,10 @@ Design rules (non-negotiable):
 * **Never touch the keeper.** The recommendation engine chooses the best copy
   in each duplicate group. Bulk cleanup only proposes the *other* copies, and
   an image that is the keeper in any group is never proposed for removal.
+* **Respect investigator decisions.** Exact groups marked ``dismiss`` (or
+  ``keep`` with no specific keeper) are skipped entirely; an investigator's
+  chosen keeper is protected in every cleanup scope. Decisions are keyed by
+  the group's content SHA-256 and survive rescans.
 * **Dry-run first.** :meth:`BulkCleanupPlanner.plan` builds a plan without
   touching the filesystem. :func:`execute_plan` refuses to act unless the
   caller explicitly passes ``confirm=True``.
@@ -191,11 +195,20 @@ class BulkCleanupPlanner:
             .scalars()
             .all()
         )
+        decisions = {
+            row.content_sha256: row
+            for row in repo.list_duplicate_decisions(self.session)
+        }
 
         actions: list[CleanupAction] = []
         keepers: set[int] = set()
 
         for group in groups:
+            decision = decisions.get(group.sha256)
+            if decision is not None and decision.decision == "dismiss":
+                # The investigator marked this group as not a cleanup target.
+                continue
+
             members = [m.image for m in group.members if m.image is not None]
             existing = [image for image in members if Path(image.path).exists()]
             if len(existing) < 2:
@@ -204,6 +217,48 @@ class BulkCleanupPlanner:
             recommendation = self.recommendations.rank_images(
                 existing, group.id, "exact"
             )
+
+            if decision is not None and decision.decision == "keep":
+                chosen = None
+                if decision.keep_image_id is not None:
+                    chosen = next(
+                        (
+                            image
+                            for image in existing
+                            if image.id == decision.keep_image_id
+                        ),
+                        None,
+                    )
+                if chosen is None:
+                    # No specific keeper on disk (or no keeper chosen): keep all
+                    # copies in the group and protect them from other scopes.
+                    keepers.update(image.id for image in existing)
+                    continue
+                keepers.add(chosen.id)
+                scores = {ranked.image.id: ranked for ranked in recommendation.images}
+                for image in existing:
+                    if image.id == chosen.id:
+                        continue
+                    ranked = scores.get(image.id)
+                    actions.append(
+                        CleanupAction(
+                            image_id=image.id,
+                            path=image.path,
+                            file_name=image.file_name,
+                            size_bytes=image.size_bytes or 0,
+                            reason=(
+                                f"Byte-identical duplicate; investigator chose "
+                                f"to keep '{chosen.file_name}'"
+                            ),
+                            group_type="exact",
+                            group_id=group.id,
+                            keep_image_id=chosen.id,
+                            keep_file_name=chosen.file_name,
+                            score=ranked.score if ranked is not None else None,
+                        )
+                    )
+                continue
+
             keeper = recommendation.recommended_image
             if keeper is None:
                 continue

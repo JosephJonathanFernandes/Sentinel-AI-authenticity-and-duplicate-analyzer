@@ -14,6 +14,7 @@ from .scan_page import render_scan_page
 from .duplicate_page import render_duplicate_page
 from .ai_detection_page import render_ai_detection_page
 from .forensic_page import render_forensic_page
+from .triage_page import render_triage_page
 from .reports_page import render_reports_page
 from .settings_page import render_settings_page
 from .finetune_page import render_finetune_page
@@ -106,6 +107,7 @@ PAGES = {
     "Near Duplicates": render_duplicate_page,
     "AI Image Detection": render_ai_detection_page,
     "Image Forensics": render_forensic_page,
+    "Forensic Triage": render_triage_page,
     "Bulk Cleanup": render_cleanup_page,
     "Fine-Tuning": render_finetune_page,
     "Automation": render_automation_page,

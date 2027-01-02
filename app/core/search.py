@@ -51,6 +51,13 @@ class ImageSearchFilters:
     directory: str = ""  # directory prefix match
     corrupted_only: bool = False
     duplicates_only: bool = False
+    review_status: Optional[str] = (
+        None  # unreviewed | in_review | cleared | flagged | any
+    )
+    tag: str = ""  # exact normalized tag match
+    review_priority: Optional[str] = (
+        None  # high | medium | low | none | error | untriaged
+    )
 
 
 @dataclass
@@ -62,6 +69,11 @@ class ImageSearchRow:
     ai_confidence: Optional[float] = None
     exact_duplicate_count: int = 0  # other copies in the same exact group
     near_duplicate_count: int = 0
+    review_status: str = "unreviewed"
+    tags: list[str] = field(default_factory=list)
+    review_priority: Optional[str] = None
+    forensic_level: Optional[str] = None
+    payload_level: Optional[str] = None
 
     @property
     def has_duplicates(self) -> bool:
@@ -86,6 +98,11 @@ class ImageSearchRow:
             "exact_duplicate_count": self.exact_duplicate_count,
             "near_duplicate_count": self.near_duplicate_count,
             "has_duplicates": self.has_duplicates,
+            "review_status": self.review_status,
+            "tags": list(self.tags),
+            "review_priority": self.review_priority,
+            "forensic_level": self.forensic_level,
+            "payload_level": self.payload_level,
         }
 
 
@@ -116,6 +133,7 @@ _SORT_COLUMNS = {
     "created_at": models.Image.created_at,
     "confidence": models.AIDetectionResult.confidence,
     "label": models.AIDetectionResult.label,
+    "review_status": models.ImageAnnotation.review_status,
 }
 
 
@@ -191,6 +209,40 @@ def _build_conditions(filters: ImageSearchFilters) -> list:
         )
         conditions.append(or_(exact_exists, near_exists))
 
+    if filters.review_status:
+        status = filters.review_status.strip().lower()
+        if status and status != "any":
+            if status == "unreviewed":
+                conditions.append(
+                    or_(
+                        models.ImageAnnotation.id.is_(None),
+                        models.ImageAnnotation.review_status == "unreviewed",
+                    )
+                )
+            else:
+                conditions.append(models.ImageAnnotation.review_status == status)
+
+    tag = " ".join(str(filters.tag).strip().lstrip("#").split()).lower()
+    if tag:
+        tag_exists = (
+            select(models.ImageTag.id)
+            .where(
+                models.ImageTag.image_id == models.Image.id,
+                models.ImageTag.tag == tag,
+            )
+            .exists()
+        )
+        conditions.append(tag_exists)
+
+    if filters.review_priority:
+        priority = filters.review_priority.strip().lower()
+        if priority == "untriaged":
+            conditions.append(models.ForensicTriageResult.id.is_(None))
+        elif priority:
+            conditions.append(
+                models.ForensicTriageResult.review_priority == priority
+            )
+
     return conditions
 
 
@@ -260,10 +312,23 @@ def search_images(
 
     conditions = _build_conditions(filters)
 
-    base = select(models.Image.id).outerjoin(
-        models.AIDetectionResult,
-        models.AIDetectionResult.image_id == models.Image.id,
-    )
+    def _with_summary_joins(stmt):
+        return (
+            stmt.outerjoin(
+                models.AIDetectionResult,
+                models.AIDetectionResult.image_id == models.Image.id,
+            )
+            .outerjoin(
+                models.ImageAnnotation,
+                models.ImageAnnotation.image_id == models.Image.id,
+            )
+            .outerjoin(
+                models.ForensicTriageResult,
+                models.ForensicTriageResult.image_id == models.Image.id,
+            )
+        )
+
+    base = _with_summary_joins(select(models.Image.id))
     if conditions:
         base = base.where(*conditions)
 
@@ -271,9 +336,13 @@ def search_images(
         session.execute(select(func.count()).select_from(base.subquery())).scalar() or 0
     )
 
-    data_query = select(models.Image, models.AIDetectionResult).outerjoin(
-        models.AIDetectionResult,
-        models.AIDetectionResult.image_id == models.Image.id,
+    data_query = _with_summary_joins(
+        select(
+            models.Image,
+            models.AIDetectionResult,
+            models.ImageAnnotation,
+            models.ForensicTriageResult,
+        )
     )
     if conditions:
         data_query = data_query.where(*conditions)
@@ -284,20 +353,44 @@ def search_images(
         data_query.order_by(order, models.Image.id.asc()).offset(offset).limit(limit)
     )
 
-    pairs = session.execute(data_query).unique().all()
-    image_ids = [image.id for image, _ in pairs]
+    records = session.execute(data_query).unique().all()
+    image_ids = [image.id for image, _ai, _annotation, _triage in records]
     exact_counts, near_counts = _duplicate_counts(session, image_ids)
 
-    rows = [
-        ImageSearchRow(
-            image=image,
-            ai_label=ai.label if ai is not None else None,
-            ai_confidence=ai.confidence if ai is not None else None,
-            exact_duplicate_count=exact_counts.get(image.id, 0),
-            near_duplicate_count=near_counts.get(image.id, 0),
+    tags_by_image: dict[int, list[str]] = {}
+    if image_ids:
+        tag_rows = session.execute(
+            select(models.ImageTag.image_id, models.ImageTag.tag)
+            .where(models.ImageTag.image_id.in_(image_ids))
+            .order_by(models.ImageTag.tag.asc())
+        ).all()
+        for image_id, tag in tag_rows:
+            tags_by_image.setdefault(int(image_id), []).append(str(tag))
+
+    rows = []
+    for image, ai, annotation, triage in records:
+        rows.append(
+            ImageSearchRow(
+                image=image,
+                ai_label=ai.label if ai is not None else None,
+                ai_confidence=ai.confidence if ai is not None else None,
+                exact_duplicate_count=exact_counts.get(image.id, 0),
+                near_duplicate_count=near_counts.get(image.id, 0),
+                review_status=(
+                    annotation.review_status if annotation is not None else "unreviewed"
+                ),
+                tags=tags_by_image.get(image.id, []),
+                review_priority=(
+                    triage.review_priority if triage is not None else None
+                ),
+                forensic_level=(
+                    triage.forensic_level if triage is not None else None
+                ),
+                payload_level=(
+                    triage.payload_level if triage is not None else None
+                ),
+            )
         )
-        for image, ai in pairs
-    ]
     return SearchResults(rows=rows, total=int(total), limit=limit, offset=offset)
 
 
@@ -345,6 +438,9 @@ class ImageEvidence:
     near_edges: list[models.NearDuplicateEdge] = field(default_factory=list)
     user_actions: list[models.UserAction] = field(default_factory=list)
     file_exists: bool = False
+    triage: Optional[models.ForensicTriageResult] = None
+    annotation: Optional[models.ImageAnnotation] = None
+    tags: list[str] = field(default_factory=list)
 
     @property
     def exact_duplicate_count(self) -> int:
@@ -424,6 +520,34 @@ def get_image_evidence(session: Session, image_id: int) -> Optional[ImageEvidenc
         .all()
     )
 
+    triage = (
+        session.execute(
+            select(models.ForensicTriageResult).where(
+                models.ForensicTriageResult.image_id == image_id
+            )
+        )
+        .scalars()
+        .first()
+    )
+    annotation = (
+        session.execute(
+            select(models.ImageAnnotation).where(
+                models.ImageAnnotation.image_id == image_id
+            )
+        )
+        .scalars()
+        .first()
+    )
+    tags = list(
+        session.execute(
+            select(models.ImageTag.tag)
+            .where(models.ImageTag.image_id == image_id)
+            .order_by(models.ImageTag.tag.asc())
+        )
+        .scalars()
+        .all()
+    )
+
     return ImageEvidence(
         image=image,
         ai_result=image.ai_result,
@@ -433,4 +557,7 @@ def get_image_evidence(session: Session, image_id: int) -> Optional[ImageEvidenc
         near_edges=list(near_edges),
         user_actions=list(user_actions),
         file_exists=Path(image.path).exists(),
+        triage=triage,
+        annotation=annotation,
+        tags=tags,
     )

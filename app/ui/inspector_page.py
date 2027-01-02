@@ -9,11 +9,22 @@ the page presents them side by side and never computes a single
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import streamlit as st
 
 from sentinel.app.core.file_manager import FileManager
+from sentinel.app.core.review import (
+    DEFAULT_REVIEW_STATUS,
+    REVIEW_STATUSES,
+    TRIAGE_PRIORITY_VALUES,
+    delete_saved_search,
+    list_saved_searches,
+    load_saved_search,
+    save_search,
+    update_review,
+)
 from sentinel.app.core.search import (
     ImageSearchFilters,
     available_extensions,
@@ -48,6 +59,8 @@ _AI_LABEL_OPTIONS = [
     "unclassified",
 ]
 
+_SORT_LABELS = {value: label for label, value in _SORT_OPTIONS.items()}
+
 
 def render_inspector_page() -> None:
     st.title("Image Inspector")
@@ -66,8 +79,19 @@ def render_inspector_page() -> None:
 
     with get_session(engine) as session:
         extensions = available_extensions(session)
+        tags = repo.list_distinct_tags(session)
+        saved_searches = list_saved_searches(session)
 
-    filters, sort_by, descending, page, page_size = _render_filters(extensions)
+    _apply_pending_saved_search(engine, extensions)
+    tags = list(tags)
+    active_tag = st.session_state.get("inspector_tag")
+    if active_tag and active_tag != "Any tag" and active_tag not in tags:
+        # A loaded saved search may reference a tag that is no longer in the
+        # filter options; keep it selectable until the user changes it.
+        tags.append(active_tag)
+
+    filters, sort_by, descending, page, page_size = _render_filters(extensions, tags)
+    _render_saved_searches(engine, saved_searches, filters, sort_by, descending)
 
     with get_session(engine) as session:
         results = search_images(
@@ -109,18 +133,20 @@ def render_inspector_page() -> None:
 # ---------------------------------------------------------------------------
 # Filters / results
 # ---------------------------------------------------------------------------
-def _render_filters(extensions):
+def _render_filters(extensions, tags=()):
     with st.expander("Search filters", expanded=True):
         col1, col2 = st.columns([2, 2])
         with col1:
             query = st.text_input(
                 "Search file name or path",
                 placeholder="e.g. sunset, vacation, .jpg",
+                key="inspector_f_query",
             )
         with col2:
             directory = st.text_input(
                 "Directory prefix (optional)",
                 placeholder=r"C:\Users\You\Pictures",
+                key="inspector_f_directory",
             )
 
         col3, col4, col5 = st.columns(3)
@@ -130,6 +156,7 @@ def _render_filters(extensions):
                 options=extensions,
                 default=[],
                 help="Leave empty for all extensions.",
+                key="inspector_f_extensions",
             )
         with col4:
             ai_choice = st.selectbox(
@@ -137,6 +164,7 @@ def _render_filters(extensions):
                 options=_AI_LABEL_OPTIONS,
                 index=0,
                 help="AI labels are one engine's output, never proof.",
+                key="inspector_f_ai_label",
             )
         with col5:
             min_conf = st.number_input(
@@ -146,12 +174,17 @@ def _render_filters(extensions):
                 value=0.0,
                 step=0.05,
                 format="%.2f",
+                key="inspector_f_min_conf",
             )
 
         col6, col7, col8 = st.columns(3)
         with col6:
             min_mb = st.number_input(
-                "Min size (MB)", min_value=0.0, value=0.0, step=0.5
+                "Min size (MB)",
+                min_value=0.0,
+                value=0.0,
+                step=0.5,
+                key="inspector_f_min_mb",
             )
         with col7:
             max_mb = st.number_input(
@@ -160,22 +193,66 @@ def _render_filters(extensions):
                 value=0.0,
                 step=0.5,
                 help="0 = no upper limit.",
+                key="inspector_f_max_mb",
             )
         with col8:
-            duplicates_only = st.checkbox("Only images with duplicates", value=False)
+            duplicates_only = st.checkbox(
+                "Only images with duplicates",
+                value=False,
+                key="inspector_f_duplicates_only",
+            )
 
         col9, col10, col11, col12 = st.columns(4)
         with col9:
-            corrupted_only = st.checkbox("Only corrupted", value=False)
+            corrupted_only = st.checkbox(
+                "Only corrupted",
+                value=False,
+                key="inspector_f_corrupted_only",
+            )
         with col10:
-            sort_label = st.selectbox("Sort by", list(_SORT_OPTIONS.keys()))
+            sort_label = st.selectbox(
+                "Sort by",
+                list(_SORT_OPTIONS.keys()),
+                key="inspector_f_sort_label",
+            )
         with col11:
-            descending = st.checkbox("Descending", value=False)
+            descending = st.checkbox(
+                "Descending", value=False, key="inspector_f_descending"
+            )
         with col12:
-            page = st.number_input("Page", min_value=1, value=1, step=1)
+            page = st.number_input(
+                "Page", min_value=1, value=1, step=1, key="inspector_f_page"
+            )
+
+        col13, col14, col15 = st.columns(3)
+        with col13:
+            review_choice = st.selectbox(
+                "Review status",
+                options=["Any", *REVIEW_STATUSES],
+                index=0,
+                key="inspector_review_status",
+            )
+        with col14:
+            tag_choice = st.selectbox(
+                "Tag",
+                options=["Any tag", *tags],
+                index=0,
+                key="inspector_tag",
+                help="Tags are saved from the Review & tags tab below.",
+            )
+        with col15:
+            priority_choice = st.selectbox(
+                "Triage priority",
+                options=["Any", "high", "medium", "low", "none", "error", "untriaged"],
+                index=0,
+                key="inspector_review_priority",
+            )
 
         page_size = st.select_slider(
-            "Results per page", options=[10, 25, 50, 100, 250], value=25
+            "Results per page",
+            options=[10, 25, 50, 100, 250],
+            value=25,
+            key="inspector_f_page_size",
         )
 
     ai_label = None if ai_choice == "Any" else ai_choice
@@ -189,8 +266,141 @@ def _render_filters(extensions):
         directory=directory,
         corrupted_only=corrupted_only,
         duplicates_only=duplicates_only,
+        review_status=None if review_choice == "Any" else review_choice,
+        tag="" if tag_choice == "Any tag" else tag_choice,
+        review_priority=None if priority_choice == "Any" else priority_choice,
     )
     return filters, _SORT_OPTIONS[sort_label], descending, int(page), int(page_size)
+
+
+def _apply_pending_saved_search(engine, extensions) -> None:
+    """Apply a loaded saved search before the filter widgets are created."""
+    search_id = st.session_state.pop("_inspector_load_search", None)
+    if search_id is None:
+        return
+    with get_session(engine) as session:
+        loaded = load_saved_search(session, int(search_id))
+    if loaded is None:
+        st.session_state["_inspector_flash"] = (
+            "error",
+            "That saved search no longer exists.",
+        )
+        return
+    saved_filters, sort_by, descending = loaded
+    available_ext = set(extensions)
+    st.session_state["inspector_f_query"] = saved_filters.query or ""
+    st.session_state["inspector_f_directory"] = saved_filters.directory or ""
+    st.session_state["inspector_f_extensions"] = [
+        ext for ext in saved_filters.extensions if ext in available_ext
+    ]
+    st.session_state["inspector_f_ai_label"] = (
+        saved_filters.ai_label
+        if saved_filters.ai_label in _AI_LABEL_OPTIONS
+        else "Any"
+    )
+    st.session_state["inspector_f_min_conf"] = float(
+        saved_filters.min_confidence or 0.0
+    )
+    st.session_state["inspector_f_min_mb"] = float(
+        saved_filters.min_size_bytes or 0
+    ) / (1024 * 1024)
+    st.session_state["inspector_f_max_mb"] = float(
+        saved_filters.max_size_bytes or 0
+    ) / (1024 * 1024)
+    st.session_state["inspector_f_duplicates_only"] = bool(
+        saved_filters.duplicates_only
+    )
+    st.session_state["inspector_f_corrupted_only"] = bool(
+        saved_filters.corrupted_only
+    )
+    st.session_state["inspector_f_sort_label"] = _SORT_LABELS.get(
+        sort_by, "File name"
+    )
+    st.session_state["inspector_f_descending"] = bool(descending)
+    st.session_state["inspector_f_page"] = 1
+    st.session_state["inspector_review_status"] = (
+        saved_filters.review_status
+        if saved_filters.review_status in REVIEW_STATUSES
+        else "Any"
+    )
+    st.session_state["inspector_tag"] = saved_filters.tag or "Any tag"
+    st.session_state["inspector_review_priority"] = (
+        saved_filters.review_priority
+        if saved_filters.review_priority in TRIAGE_PRIORITY_VALUES
+        else "Any"
+    )
+
+
+def _render_saved_searches(
+    engine, saved_searches, filters, sort_by, descending
+) -> None:
+    """Save, load, and delete named Inspector searches."""
+    with st.expander("Saved searches", expanded=False):
+        options = {search.name: search.id for search in saved_searches}
+        if options:
+            selected_name = st.selectbox(
+                "Saved search",
+                list(options.keys()),
+                key="inspector_saved_search_choice",
+            )
+            col_load, col_delete = st.columns(2)
+            with col_load:
+                load_clicked = st.button(
+                    "Load saved search",
+                    key="inspector_saved_search_load",
+                    use_container_width=True,
+                )
+            with col_delete:
+                delete_clicked = st.button(
+                    "Delete saved search",
+                    key="inspector_saved_search_delete",
+                    use_container_width=True,
+                )
+            if load_clicked:
+                st.session_state["_inspector_load_search"] = options[selected_name]
+                st.rerun()
+            if delete_clicked:
+                with get_session(engine) as session:
+                    deleted = delete_saved_search(session, options[selected_name])
+                    session.commit()
+                st.session_state.pop("inspector_saved_search_choice", None)
+                st.session_state["_inspector_flash"] = (
+                    "success" if deleted else "error",
+                    f"Deleted saved search '{selected_name}'."
+                    if deleted
+                    else f"Saved search '{selected_name}' was already gone.",
+                )
+                st.rerun()
+        else:
+            st.caption(
+                "No saved searches yet. Set filters above, name the search, "
+                "and save it to reuse the same view later."
+            )
+
+        name = st.text_input(
+            "Save current search as",
+            key="inspector_saved_search_name",
+            placeholder="e.g. Flagged payload images",
+        )
+        if st.button("Save current search", key="inspector_saved_search_save"):
+            with get_session(engine) as session:
+                try:
+                    saved = save_search(
+                        session,
+                        name,
+                        filters,
+                        sort_by=sort_by,
+                        descending=descending,
+                    )
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    session.commit()
+                    st.session_state["_inspector_flash"] = (
+                        "success",
+                        f"Saved search '{saved.name}'.",
+                    )
+                    st.rerun()
 
 
 def _render_results_summary(results) -> None:
@@ -218,6 +428,9 @@ def _render_results_table(results) -> None:
                 "Exact copies": row.exact_duplicate_count,
                 "Near pairs": row.near_duplicate_count,
                 "Status": "Corrupted" if img.is_corrupted else "OK",
+                "Review": row.review_status,
+                "Tags": ", ".join(row.tags),
+                "Triage": row.review_priority or "untriaged",
             }
         )
     st.dataframe(rows, use_container_width=True, hide_index=True)
@@ -256,6 +469,7 @@ def _render_evidence(engine, evidence) -> None:
 
     tabs = st.tabs(
         [
+            "Review & tags",
             "AI detection",
             "Forensics",
             "Duplicates",
@@ -265,15 +479,79 @@ def _render_evidence(engine, evidence) -> None:
     )
 
     with tabs[0]:
-        _render_ai(evidence)
+        _render_review(engine, evidence)
     with tabs[1]:
-        _render_forensics(evidence)
+        _render_ai(evidence)
     with tabs[2]:
-        _render_duplicates(evidence)
+        _render_forensics(evidence)
     with tabs[3]:
-        _render_metadata(evidence)
+        _render_duplicates(evidence)
     with tabs[4]:
+        _render_metadata(evidence)
+    with tabs[5]:
         _render_audit(evidence)
+
+
+def _render_review(engine, evidence) -> None:
+    """Review status, tags, and free-text investigator note controls."""
+    image = evidence.image
+    annotation = evidence.annotation
+    current_status = (
+        annotation.review_status if annotation is not None else DEFAULT_REVIEW_STATUS
+    )
+    status_index = (
+        REVIEW_STATUSES.index(current_status)
+        if current_status in REVIEW_STATUSES
+        else 0
+    )
+
+    st.caption(
+        "Annotations are reversible working notes stored beside the detection "
+        "engines. They never change AI labels, forensic scores, duplicate "
+        "results, or image files."
+    )
+    new_status = st.selectbox(
+        "Review status",
+        options=list(REVIEW_STATUSES),
+        index=status_index,
+        key=f"inspector_review_status_{image.id}",
+    )
+    new_tags = st.text_input(
+        "Tags (comma separated)",
+        value=", ".join(evidence.tags),
+        key=f"inspector_tags_{image.id}",
+        placeholder="e.g. needs-followup, witness-a, payload-review",
+    )
+    new_note = st.text_area(
+        "Investigation note",
+        value=(annotation.note if annotation is not None and annotation.note else ""),
+        key=f"inspector_note_{image.id}",
+        height=110,
+    )
+    if st.button("Save review", key=f"inspector_save_review_{image.id}"):
+        with get_session(engine) as session:
+            try:
+                update_review(
+                    session,
+                    image.id,
+                    review_status=new_status,
+                    note=new_note,
+                    tags=new_tags,
+                )
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                session.commit()
+                st.session_state["_inspector_flash"] = (
+                    "success",
+                    f"Saved review for #{image.id} ({new_status}).",
+                )
+                st.rerun()
+
+    if annotation is not None and annotation.reviewed_at:
+        st.caption(f"Last resolved: {annotation.reviewed_at.isoformat()}")
+    if annotation is not None and annotation.updated_at:
+        st.caption(f"Last updated: {annotation.updated_at.isoformat()}")
 
 
 def _render_ai(evidence) -> None:
@@ -302,6 +580,30 @@ def _render_ai(evidence) -> None:
 
 
 def _render_forensics(evidence) -> None:
+    triage = evidence.triage
+    if triage is not None:
+        st.markdown("**Batch triage result (advisory)**")
+        t1, t2, t3, t4 = st.columns(4)
+        t1.metric("Review priority", triage.review_priority.title())
+        t2.metric("Forensic level", triage.forensic_level.title())
+        t3.metric("Payload level", triage.payload_level.title())
+        t4.metric("Trailing bytes", int(triage.trailing_bytes or 0))
+        reasons = []
+        if triage.reasons_json:
+            try:
+                reasons = json.loads(triage.reasons_json) or []
+            except ValueError:
+                reasons = []
+        for reason in reasons:
+            st.caption(f"• {reason}")
+        if triage.payload_error:
+            st.error(f"Payload scanner error: {triage.payload_error}")
+        st.caption(
+            "Triage priority orders manual review only; it is not an "
+            "authenticity score and never feeds AI classification."
+        )
+        st.divider()
+
     forensic = evidence.forensic
     if forensic is None:
         st.info("No forensic features stored for this image.")

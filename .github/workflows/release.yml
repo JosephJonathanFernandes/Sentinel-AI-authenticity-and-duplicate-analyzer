@@ -25,9 +25,23 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install pyinstaller
 
+      - name: Verify packaging configuration
+        run: |
+          python -m pytest tests/test_packaging.py -q
+
       - name: Build executable
         run: |
           pyinstaller sentinel.spec --clean --noconfirm
+
+      - name: Verify executable starts (help)
+        run: |
+          if (-not (Test-Path "dist/Sentinel.exe")) { throw "dist/Sentinel.exe was not built" }
+          $output = & "dist/Sentinel.exe" --help 2>&1
+          if ($LASTEXITCODE -ne 0 -or (($output -join "`n") -notmatch "--api-port")) {
+            Write-Error "Sentinel.exe --help failed: $output"
+            exit 1
+          }
+          $output
 
       - name: Rename executable
         run: |

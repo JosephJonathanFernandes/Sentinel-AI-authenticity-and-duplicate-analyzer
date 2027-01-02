@@ -11,8 +11,8 @@ services:
       - SENTINEL_AI_IMAGE_SIZE=128
       - SENTINEL_AI_BATCH_SIZE=32
     volumes:
-      - ./models:/app/models:rw
-      - ./datasets:/app/datasets:rw
-      - ./reports:/app/reports:rw
-      - ./quarantine:/app/quarantine:rw
+      - ./models:/workspace/sentinel/models:rw
+      - ./datasets:/workspace/sentinel/datasets:rw
+      - ./reports:/workspace/sentinel/reports:rw
+      - ./quarantine:/workspace/sentinel/quarantine:rw
     restart: unless-stopped

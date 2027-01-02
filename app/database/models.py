@@ -13,6 +13,7 @@ import datetime
 from typing import Optional
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -305,3 +306,246 @@ class AuditLedgerEntry(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
     )
+
+
+# ---------------------------------------------------------------------------
+# Batch forensic triage (advisory; added as new tables so existing databases
+# work with ``create_all`` alone)
+# ---------------------------------------------------------------------------
+class ForensicTriageResult(Base):
+    """Persisted batch-triage outcome for one indexed image.
+
+    Forensic features and payload/container observations are stored in
+    separate columns so they remain independent advisory signals.
+    ``review_priority`` only orders the manual-review queue; it is not an
+    authenticity score and never feeds AI classification.
+    """
+
+    __tablename__ = "forensic_triage_results"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    image_id: Mapped[int] = mapped_column(
+        ForeignKey("images.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        unique=True,
+    )
+    analyzed_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+    # Fingerprint of the analysed file so an unchanged file can be skipped on
+    # the next (resumed) triage run.
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=-1)
+    file_mtime_ns: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+    # ---- forensic engine features ----
+    forensic_level: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
+    forensic_composite: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    metadata_suspicious: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    frequency_anomaly_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    noise_anomaly_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    fft_energy_ratio: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    dct_energy_ratio: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    noise_residual_std: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    compression_estimate: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    # ---- payload / container scanner features (never raw payload bytes) ----
+    payload_level: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
+    detected_format: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    trailer_offset: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    trailing_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    trailing_zero_padding: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    signature_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    dangerous_signature_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    signatures_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    payload_anomalies_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    payload_notes_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    lsb_ones_ratio: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    lsb_entropy_bits: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    scan_truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    payload_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    # ---- review-queue ordering (advisory only) ----
+    review_priority: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="none", index=True
+    )
+    reasons_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    errors_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    image: Mapped["Image"] = relationship("Image")
+
+
+class ForensicTriageRun(Base):
+    """History of batch triage runs (progress, counts, interruption state)."""
+
+    __tablename__ = "forensic_triage_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    started_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+    completed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="running")
+    total_images: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    processed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    counts_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# Investigator annotations: review status, notes, tags, saved searches,
+# duplicate-group decisions
+# ---------------------------------------------------------------------------
+class ImageAnnotation(Base):
+    """Review status and free-text investigation note for one image."""
+
+    __tablename__ = "image_annotations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    image_id: Mapped[int] = mapped_column(
+        ForeignKey("images.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        unique=True,
+    )
+    review_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="unreviewed", index=True
+    )
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reviewed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.datetime.now(datetime.timezone.utc),
+        onupdate=lambda: datetime.datetime.now(datetime.timezone.utc),
+        nullable=False,
+    )
+
+
+class ImageTag(Base):
+    """Investigator tag attached to an indexed image."""
+
+    __tablename__ = "image_tags"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    image_id: Mapped[int] = mapped_column(
+        ForeignKey("images.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tag: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+
+    __table_args__ = (UniqueConstraint("image_id", "tag", name="uq_image_tag"),)
+
+
+class SavedSearch(Base):
+    """Named, persisted Image Inspector search (filters stored as JSON)."""
+
+    __tablename__ = "saved_searches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False, unique=True, index=True)
+    filters_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.datetime.now(datetime.timezone.utc),
+        onupdate=lambda: datetime.datetime.now(datetime.timezone.utc),
+        nullable=False,
+    )
+
+
+class DuplicateGroupDecision(Base):
+    """Persistent keep/dismiss decision for an exact-duplicate group.
+
+    Keyed by the group's content SHA-256 rather than the group row id because
+    duplicate groups are rebuilt (and re-numbered) on every scan.
+    """
+
+    __tablename__ = "duplicate_group_decisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    content_sha256: Mapped[str] = mapped_column(
+        String(64), nullable=False, unique=True, index=True
+    )
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)  # keep | dismiss
+    keep_image_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("images.id", ondelete="SET NULL"), nullable=True
+    )
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.datetime.now(datetime.timezone.utc),
+        onupdate=lambda: datetime.datetime.now(datetime.timezone.utc),
+        nullable=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Resumable batch AI classification (independent from forensics / duplicates)
+# ---------------------------------------------------------------------------
+class AIBatchResult(Base):
+    """Last batch-classification outcome for one indexed image.
+
+    ``label`` is one of ``authentic``, ``ai_generated``, ``uncertain``, or
+    ``error`` (the image could not be classified).  The separate
+    ``AIDetectionResult`` table keeps the current label shown elsewhere; a
+    successful batch prediction is also upserted there.  Staleness is judged
+    by both the file fingerprint and the model fingerprint, so a retrained or
+    promoted model invalidates old rows automatically.
+    """
+
+    __tablename__ = "ai_batch_results"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    image_id: Mapped[int] = mapped_column(
+        ForeignKey("images.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        unique=True,
+    )
+    analyzed_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=-1)
+    file_mtime_ns: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    model_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=-1)
+    model_mtime_ns: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    model_version: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    label: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    ai_probability: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    uncertain: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    image: Mapped["Image"] = relationship("Image")
+
+
+class AIBatchRun(Base):
+    """History of batch AI classification runs (progress, counts, model)."""
+
+    __tablename__ = "ai_batch_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    started_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), nullable=False
+    )
+    completed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="running")
+    model_version: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    total_images: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    processed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    counts_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

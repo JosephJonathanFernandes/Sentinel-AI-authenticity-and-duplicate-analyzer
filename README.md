@@ -14,7 +14,7 @@ Streamlit dashboard.
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
 [![SQLite](https://img.shields.io/badge/DB-SQLite-blue.svg)](https://www.sqlite.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests: 54](https://img.shields.io/badge/Tests-54%20passing-brightgreen.svg)](tests/)
+[![Tests: 238](https://img.shields.io/badge/Tests-238%20passing-brightgreen.svg)](tests/)
 [![Windows 11](https://img.shields.io/badge/OS-Windows%2011-0078D6.svg)](https://www.microsoft.com/windows)
 [![CPU Only](https://img.shields.io/badge/Acceleration-CPU%20only-gray.svg)](https://pytorch.org/)
 
@@ -91,24 +91,29 @@ Sentinel includes tools for rigorous evaluation:
 |------------|---------|
 | **Exact Duplicate Detection** | SHA-256 byte hashing, cross-directory grouping, redundant-storage calculation, highest-resolution primary recommendation |
 | **Near-Duplicate Detection** | pHash / dHash / aHash + Hamming distance, ORB keypoint matching (Lowe's ratio test), weighted combined similarity, configurable threshold |
-| **AI-Generated Detection** | Lightweight CNN (~0.5M params), explicit "uncertain" confidence band, accuracy/precision/recall/F1/ROC-AUC metrics, Grad-CAM explainability heatmaps |
+| **AI-Generated Detection** | Lightweight CNN (~0.5M params), explicit "uncertain" confidence band, AI probability, accuracy/precision/recall/F1/ROC-AUC metrics, Grad-CAM explainability heatmaps |
+| **Batch AI Classification** | Resumable local-model classification over every indexed image with persisted per-image outcomes, run history, coverage/label filters, and error isolation; skips unchanged file+model fingerprints unless forced, retries previous errors, and refuses to run when no trained model exists |
 | **Smart Retention** | Per-group recommendation scoring (resolution, file size, metadata, sharpness) with human-readable explanations |
 | **Safe Management** | Quarantine-by-default, explicit confirmation for permanent deletion, restore from quarantine, full audit logging |
-| **Image Inspector** | Search indexed images by text, type, AI label/confidence, size, duplicates or corruption, then review one unified evidence bundle: AI result, forensics, duplicate membership, metadata tampering, audit history |
-| **Bulk Cleanup** | Dry-run plan for exact duplicates, near-duplicate copies, and corrupted files; protected keepers; quarantine-only execution with explicit confirmation and per-file audit entries |
+| **Image Inspector** | Search indexed images by text, type, AI label/confidence, size, duplicates, corruption, review status, tag, or triage priority; save/load named searches; review one unified evidence bundle: review status/notes/tags, AI result, forensics, duplicates, metadata tampering, audit history |
+| **Batch Forensic Triage** | Resumable batch run of the read-only forensic engine and payload/container scanner across every indexed image, persisted per-image results, and a manual-review queue ordered by advisory priority (`high`/`medium`/`low`/`none`/`error`); unchanged files are skipped unless forced |
+| **Tags, Notes & Review Status** | Reversible per-image review status (`unreviewed`/`in_review`/`cleared`/`flagged`), free-text investigation note, normalized tags, and named saved searches; annotations never change AI labels, forensic scores, duplicate results, or files |
+| **Duplicate Group Decisions** | Persist per-group `keep` (a chosen copy or all copies) or `dismiss` decisions keyed by group content SHA-256 so they survive rescans; Bulk Cleanup respects them and never touches an investigator-chosen keeper |
+| **Verifiable Case Reports** | Export a JSON case report (plus CSV/PDF) covering duplicate groups and decisions, near pairs, current AI results and batch AI outcomes, lineage, triage, payload findings, annotations/tags, and audit-ledger state with an embedded SHA-256 integrity manifest and per-section hashes; verify offline by dict or file path |
+| **Bulk Cleanup** | Dry-run plan for exact duplicates, near-duplicate copies, and corrupted files; protected keepers; honours keep/dismiss group decisions; quarantine-only execution with explicit confirmation and per-file audit entries |
 | **Image Lineage** | Reconstructs derivative families from exact/near-duplicate links, chooses a canonical reference copy with a documented heuristic, reports per-member scaling, aspect/crop, format, encoding-density, and perceptual-distance observations, and lists shortest-hop discovery links with edge kind/method metadata |
 | **Hidden Payload Scanner** | Read-only structural container scan for JPEG/PNG/GIF/classic TIFF (plus declared-length BMP/WebP) for bytes appended after the real trailer, embedded file signatures (archives, PDFs, images, executables, scripts, private keys), and informational LSB entropy/ones statistics |
 | **Audit Ledger** | Hash-chained, HMAC-SHA256-signed ledger over `user_actions`; detects edits to anchored actions, ledger tampering, deleted source actions, and unanchored actions; portable JSON snapshot export with standalone offline chain/signature verification |
 | **Backup & Restore** | SQLite online-API backups with SHA-256 sidecar checksums and integrity checks; verified restore refuses tampered backups and always creates a pre-restore safety backup |
-| **Interactive Dashboard** | Dark-themed Streamlit UI with 14 sections: Overview, Scan Images, Image Inspector, Image Lineage, Exact Duplicates, Near Duplicates, AI Image Detection, Image Forensics, Bulk Cleanup, Fine-Tuning, Automation, Audit Ledger, Reports, Settings |
+| **Interactive Dashboard** | Dark-themed Streamlit UI with 15 sections: Overview, Scan Images, Image Inspector, Image Lineage, Exact Duplicates, Near Duplicates, AI Image Detection, Image Forensics, Forensic Triage, Bulk Cleanup, Fine-Tuning, Automation, Audit Ledger, Reports, Settings |
 | **Fine-Tuning UI** | Train the detector on your own labelled images (real/ + fake/), class-balanced loss, validation metrics, one-click promotion with automatic backup |
 | **Resumable Scans** | Atomic JSON checkpoints saved during indexing; interrupted scans resume without re-processing finished files; idempotent rescans |
 | **Image Forensics** | EXIF/metadata extraction, tampering detection (editing software, timestamp inconsistencies, future dates), FFT/DCT frequency analysis, noise-residual analysis, composite anomaly score |
-| **Diff Viewer** | Pixel-level difference heatmaps for near-duplicate pairs (`app/duplicate_detection/diff_viewer.py`) |
+| **Diff Viewer** | On-demand pixel-level difference heatmap for near-duplicate pairs in the Near Duplicates page, with percent differing, mean absolute difference, structural-similarity proxy, and PNG download (`app/duplicate_detection/diff_viewer.py`) |
 | **Watch Mode** | Real-time folder monitoring via filesystem events (watchdog) with debounce and batching, exposed in the Automation page |
 | **Webhooks** | Opt-in metadata-only event notifications with HMAC-SHA256 signing, retries with exponential backoff, path redaction by default |
 | **Metadata Sync** | Opt-in, pixels-free inventory snapshot to a local/network folder or HTTP endpoint, with SHA-256 checksums; image bytes are never uploaded |
-| **Reports** | CSV, JSON, and PDF export of scan summaries, duplicate groups, near-duplicate pairs, and AI results |
+| **Reports** | CSV, JSON, and PDF export of scan summaries, duplicate groups, near-duplicate pairs, and AI results, plus verifiable case-report JSON/CSV/PDF export and manifest verification |
 | **Database** | SQLite via SQLAlchemy 2.0; paths and metadata only — image binaries are never stored |
 | **Performance** | Batched scanning, hash caching, incremental scans, progress indicators, graceful corruption handling |
 
@@ -124,18 +129,18 @@ sentinel/
 ├── app/
 │   ├── main.py              # FastAPI application & REST endpoints
 │   ├── config.py            # Centralized settings & logging
-│   ├── core/                # Scanner, image loader, file manager, watch mode, checkpoints, webhooks, metadata sync, search, lineage, audit ledger, backups
+│   ├── core/                # Scanner, image loader, file manager, watch mode, checkpoints, webhooks, metadata sync, search, review annotations, lineage, audit ledger, backups
 │   ├── database/            # SQLAlchemy models, session, repository
 │   ├── duplicate_detection/ # SHA-256, pHash/dHash/aHash, ORB, similarity engine, diff viewer
-│   ├── ai_detection/        # Dataset, preprocessing, CNN, training, inference, explainability, fine-tuning
-│   ├── forensics/           # Metadata, FFT/DCT, noise, tamper detection, payload scanner, forensic engine
-│   ├── management/          # Recommendations, quarantine, safe deletion, bulk cleanup planner
-│   ├── reports/             # PDF report generation
-│   └── ui/                  # Streamlit dashboard pages (14 sections)
+│   ├── ai_detection/        # Dataset, preprocessing, CNN, training, inference, batch classification, explainability, fine-tuning
+│   ├── forensics/           # Metadata, FFT/DCT, noise, tamper detection, payload scanner, forensic engine, batch triage
+│   ├── management/          # Recommendations, quarantine, safe deletion, decision-aware bulk cleanup planner
+│   ├── reports/             # PDF report generation and verifiable case reports
+│   └── ui/                  # Streamlit dashboard pages (15 sections)
 ├── train_ai.py              # CLI model training entrypoint
 ├── benchmark.py             # CPU performance benchmark
 ├── demo.py                  # End-to-end demonstration
-└── tests/                   # 207 unit, API & UI tests
+└── tests/                   # 238 unit, API & UI tests
 ```
 
 **Design principles:**
@@ -191,7 +196,7 @@ different Python version and a package lacks a wheel, fall back to
 ```powershell
 # From the sentinel/ folder
 
-# Run the full test suite (207 tests)
+# Run the full test suite (238 tests)
 python -m pytest tests/ -v
 
 # Launch the Streamlit dashboard
@@ -199,7 +204,7 @@ python run.py
 # Then open: http://127.0.0.1:8501
 
 # Or launch the FastAPI backend only
-python run.py --api --port 8000
+python run.py --api --api-port 8000
 # Then open: http://127.0.0.1:8000/docs
 
 # Train the AI classifier on synthetic data
@@ -286,43 +291,55 @@ plus `sentinel-metadata-latest.json`, each carrying a SHA-256 checksum.
 
 ## 🖥️ Dashboard Walkthrough
 
-The Streamlit dashboard provides 14 navigation sections:
+The Streamlit dashboard provides 15 navigation sections:
 
 | Section | Purpose |
 |---------|---------|
 | **Overview** | Summary cards: total images, exact groups, near-duplicate pairs, storage savings, AI classification counts |
 | **Scan Images** | Select a folder, run the scan with progress bar, resume interrupted scans from checkpoints, view indexing and detection results |
-| **Image Inspector** | Search indexed images by text, type, AI label/confidence, size, duplicates or corruption; inspect one unified evidence bundle and quarantine a single file |
+| **Image Inspector** | Search indexed images by text, type, AI label/confidence, size, duplicates, corruption, review status, tag, or triage priority; save/load named searches; inspect one unified evidence bundle, edit review status/notes/tags, and quarantine a single file |
 | **Image Lineage** | Derivative family trees reconstructed from duplicate links; canonical reference copy, depth, discovery links, and relative scaling/crop/format/encoding signals |
-| **Exact Duplicates** | Side-by-side previews of byte-identical groups, primary-copy recommendation, quarantine/delete |
-| **Near Duplicates** | Visually similar pairs with similarity scores, matching method, Hamming distance |
-| **AI Image Detection** | Model status, classification results table, single-image inference with uncertain band, Grad-CAM heatmaps |
+| **Exact Duplicates** | Side-by-side previews of byte-identical groups, primary-copy recommendation, quarantine/delete, and persistent keep/dismiss cleanup decisions |
+| **Near Duplicates** | Visually similar pairs with similarity scores, matching method, Hamming distance, and an on-demand pixel-level visual diff (heatmap, metrics, PNG download) |
+| **AI Image Detection** | Model status, resumable batch classification (coverage metrics, run/resume/force/limit controls, recent runs, error retry list), filterable results with AI probability, single-image inference with uncertain band, Grad-CAM heatmaps |
 | **Image Forensics** | Per-image metadata, FFT/DCT frequency features, noise-residual analysis, composite anomaly score, and hidden-payload/container scan |
-| **Bulk Cleanup** | Dry-run cleanup plan for exact/near duplicates and corrupted files; quarantine-only execution after explicit confirmation |
+| **Forensic Triage** | Resumable batch triage over all indexed images with coverage/priority metrics, run/resume/force controls, recent run history, filterable review queue, and per-image forensic/payload details |
+| **Bulk Cleanup** | Dry-run cleanup plan for exact/near duplicates and corrupted files; honours saved keep/dismiss decisions; quarantine-only execution after explicit confirmation |
 | **Fine-Tuning** | Label-folder preview with class balance, CPU fine-tuning settings, validation metrics, promote-to-active with backup |
 | **Automation** | Watch mode (folder monitoring), webhook test delivery, metadata-only sync preview/export/push |
 | **Audit Ledger** | Sync and verify the hash-chained, signed ledger over management actions, inspect anchored entries, export JSON snapshots, and verify an exported snapshot offline |
-| **Reports** | CSV, JSON, and PDF report generation with download buttons |
+| **Reports** | CSV, JSON, and PDF scan report generation, plus verifiable case report export (JSON/CSV/PDF) and offline manifest verification |
 | **Settings** | Configuration paths, detection thresholds, quarantine file management, database backups and verified restore |
 
 ### Image Inspector workflow
 
 1. Open **Image Inspector** and narrow the index with the search filters
    (name/path text, extension, AI label including `unclassified`, minimum
-   confidence, size band, directory prefix, duplicates-only, corrupted-only).
+   confidence, size band, directory prefix, duplicates-only, corrupted-only,
+   review status, tag, and triage priority including `untriaged`).
 2. Sort by file name, size, extension, AI confidence, or indexing date, and
-   page through results.
-3. Pick an image to review its evidence tabs:
-   - **AI detection** — label, confidence, model version and explanation.
-     An `uncertain` label is shown as inconclusive, never as proof.
-   - **Forensics** — FFT/DCT energy ratios, noise-residual std, and
-     compression estimate.
+   page through results. Results show review status, tags, and triage
+   priority alongside detection data.
+3. Use **Saved searches** to name and store the current filter view, reload
+   it later, or delete it. Saved filters round-trip (including sort settings)
+   and are clamped when loaded so older or hand-edited entries cannot crash
+   the page.
+4. Pick an image to review its evidence tabs:
+   - **Review & tags** — set `unreviewed` / `in_review` / `cleared` /
+     `flagged`, edit an investigation note, and enter comma-separated tags.
+     Annotations are reversible working notes and never change AI labels,
+     forensic scores, duplicate results, or image files.
+   - **AI detection** — label, confidence, AI probability (when stored),
+     model version and explanation. An `uncertain` label is shown as
+     inconclusive, never as proof.
+   - **Forensics** — batch triage summary (when run), FFT/DCT energy ratios,
+     noise-residual std, and compression estimate.
    - **Duplicates** — exact-duplicate group membership and near-duplicate
      pairs with similarity scores, method, and Hamming distance.
    - **Metadata & tampering** — live EXIF extraction, tampering signals and
      stored metadata fields.
    - **Audit history** — every management action recorded for the image.
-4. To remove a single file, tick the confirmation checkbox and click
+5. To remove a single file, tick the confirmation checkbox and click
    **Quarantine file**. The move is logged to `user_actions`.
 
 ### Image lineage (derivative families)
@@ -375,6 +392,116 @@ structural scan:
   offsets, lengths, signature labels, and statistics. Large files are bounded
   to a head/tail window.
 
+### Batch AI classification
+
+**AI Image Detection** can classify a whole collection locally on CPU and
+resume safely across interruptions:
+
+- **Trained model required.** Batch classification loads the active local
+  model (`models/ai_classifier.pt` by default). If no trained model exists the
+  UI disables the action and `POST /ai/batch` returns HTTP 400; no labels are
+  invented and no run is recorded.
+- Each image gets a persisted `AIBatchResult` with label
+  (`ai_generated` / `authentic` / `uncertain` / `error`), confidence, AI
+  probability, model version, and file/model fingerprints. Successful
+  predictions are also upserted into the current `AIDetectionResult` used by
+  the Inspector, evidence bundle, search, dashboard, and reports. AI
+  probability and source are stored in the result's `features_used` JSON.
+- **Honest uncertainty and failures.** Predictions below the uncertainty
+  threshold (default 60%) are stored as `uncertain` even if a predictor
+  returns a binary label. A file that cannot be read or inferred becomes an
+  `error` row with the failure message; it never becomes an authentic or
+  AI-generated label, and no current AI result is written for it.
+- **Resumable by file and model.** Each processed image and its fingerprints
+  `(file_size_bytes, file_mtime_ns)` plus `(model_size_bytes, model_mtime_ns)`
+  and model version are committed incrementally with the run row
+  (`AIBatchRun`). Re-running skips unchanged files classified by the same
+  model, retries previous `error` rows, and resumes an interrupted run with
+  the remaining files. Updating or promoting a model automatically
+  invalidates stale rows. `force=true` reclassifies everything; `limit` caps
+  how many stale images one run processes; `image_ids` restricts the run to
+  selected images.
+- **One bad file never aborts the run.** Per-image failures are isolated and
+  recorded; run history keeps the processed/skipped counts, per-label counts,
+  timestamps, status (`completed` / `interrupted`), and error message.
+- The page shows coverage metrics, run history, an error retry list, a
+  filterable results table, and single-image inference with Grad-CAM. Batch
+  AI labels depend only on image pixels and the local model — duplicate,
+  lineage, forensic, payload, and triage findings never influence them. The UI
+  runs the batch sequentially in the Streamlit process, so large collections
+  can take time; rerunning resumes where it stopped.
+
+### Batch forensic triage
+
+**Forensic Triage** runs the read-only forensic engine and the read-only
+payload/container scanner over every indexed image and builds a manual-review
+queue:
+
+- Each image gets one persisted `ForensicTriageResult` with **separate**
+  forensic columns (level, composite, metadata/frequency/noise features) and
+  payload columns (format, trailer offset, trailing bytes, signature counts,
+  LSB statistics, errors). The two signal families are never merged into an
+  authenticity score.
+- `review_priority` is the highest of the independent forensic and payload
+  levels (`high > medium > low > none`); `error` is recorded only when no
+  signal could be computed at all, and a per-file exception is isolated so one
+  bad file never aborts the batch.
+- **Resumable:** results are committed incrementally together with the run
+  row (`ForensicTriageRun`). A later run skips files whose size and mtime
+  fingerprint are unchanged; `force=true` (or the UI checkbox) re-analyses
+  everything, and `limit` caps how many stale images a single run processes.
+- Priority orders manual review only. It is advisory supporting evidence, not
+  a verdict or probability, and never feeds AI classification or duplicate
+  detection.
+- The page shows coverage metrics, priority counts, recent runs, a filterable
+  review queue, and per-image forensic/payload details (signatures are
+  metadata only — raw embedded bytes are never stored or shown).
+
+### Review annotations, tags & duplicate decisions
+
+- **Review status & notes** — per-image status (`unreviewed`, `in_review`,
+  `cleared`, `flagged`), a free-text note, and normalized tags (trimmed,
+  collapsed whitespace, lowercase, no `#`, at most 64 characters). Updating
+  only one field leaves the others untouched; `cleared`/`flagged` stamp
+  `reviewed_at`, other statuses clear it.
+- **Saved searches** — named Inspector filter/sort combinations persisted in
+  SQLite and reusable from the Inspector or the API.
+- **Duplicate group decisions** — exact-duplicate groups can be marked
+  **keep recommended**, **keep all copies**, or **dismiss** from the Exact
+  Duplicates page. Decisions are keyed by the group content SHA-256 (not the
+  group row id), so they survive rescans and group renumbering, and are
+  reversible. Bulk Cleanup skips dismissed/keep-all groups, protects an
+  investigator-chosen keeper in every scope, and otherwise uses the default
+  recommendation. Annotations and decisions are not destructive actions and
+  are not written to the audit ledger.
+
+### Verifiable case reports
+
+The **Reports** page and `/reports/case` build a JSON case report containing:
+
+- Summary metrics, duplicate groups (with their persisted decisions), near
+  duplicate pairs, current AI results (with AI probability when available),
+  batch AI outcomes and coverage/error counts, lineage families, forensic
+  triage rows, derived payload findings (metadata only, never raw bytes),
+  image annotations/tags, audit-ledger verification plus entries, and a
+  disclaimer. AI batch outcomes remain a separate section from triage and
+  duplicate findings.
+- A `manifest` with `algorithm: "sha256"`, a `content_sha256` over the
+  canonical JSON of the report without the manifest, and per-section
+  `section_hashes`.
+- `verify_case_report` (and `/reports/case/verify`) recomputes the content
+  hash and each section hash and reports content mismatch, mismatched,
+  missing, or extra sections, plus manifest/report metadata mismatches.
+  Verification accepts a parsed dict or a path to an exported JSON file and
+  can be run offline.
+- Export writes `case-report-<timestamp>.json` under `reports/` by default;
+  CSV and PDF versions are available from the Reports page.
+
+The manifest is a **self-check**, not a notarisation: anyone who can edit the
+report can recompute the hashes. It detects accidental or unsophisticated
+edits; use the audit-ledger snapshot and off-machine custody for stronger
+integrity claims.
+
 ### Tamper-evident audit ledger
 
 **Audit Ledger** anchors every `user_actions` row into an append-only chain:
@@ -406,6 +533,9 @@ structural scan:
 - **Exact duplicates** — the recommendation engine scores each group member
   (resolution, file size, metadata, sharpness). The highest-scoring copy is
   protected as the keeper; only the other existing copies are proposed.
+  Persisted group decisions override the default: `dismiss` or `keep all
+  copies` skips the group, and `keep` with a chosen copy protects that copy
+  and proposes only the others.
 - **Near duplicates** — for every near-duplicate pair, the higher-ranked
   image is protected. A copy that is the recommended keeper in *any* pair
   is never proposed, even if it loses in another pair.
@@ -500,12 +630,35 @@ visit `http://127.0.0.1:8000/docs` for interactive documentation.
 |----------|--------|-------------|
 | `/health` | GET | Service health check |
 | `/scan` | POST | Scan a directory (`resume` defaults to `true`); uses checkpoints and upserts index rows |
-| `/duplicates/exact` | GET | List exact duplicate groups |
+| `/duplicates/exact` | GET | List exact duplicate groups (each includes its persisted `decision`, if any) |
+| `/duplicates/exact/{group_id}/decision` | PUT | Set an exact-group decision (`decision`: `keep` or `dismiss`, optional `keep_image_id`, `note`); keyed by group content SHA-256 so it survives rescans |
+| `/duplicates/exact/{group_id}/decision` | DELETE | Clear a persisted exact-group decision |
 | `/duplicates/near` | GET | List near-duplicate pairs |
 | `/dashboard/summary` | GET | Aggregate dashboard metrics |
 | `/images` | GET | List indexed images |
-| `/images/search` | GET | Filtered, sorted, paginated search (`q`, `extension`, `ai_label`, `min_confidence`, `max_confidence`, `min_size`, `max_size`, `directory`, `corrupted_only`, `duplicates_only`, `sort_by`, `descending`, `limit`, `offset`) |
-| `/images/{image_id}/evidence` | GET | Unified evidence bundle for one image (AI result, forensics, metadata, exact/near duplicates, audit trail) |
+| `/images/search` | GET | Filtered, sorted, paginated search (`q`, `extension`, `ai_label`, `min_confidence`, `max_confidence`, `min_size`, `max_size`, `directory`, `corrupted_only`, `duplicates_only`, `review_status`, `tag`, `review_priority` including `untriaged`, `sort_by`, `descending`, `limit`, `offset`) |
+| `/images/{image_id}/evidence` | GET | Unified evidence bundle for one image (current AI result including AI probability/`uncertain` when stored, forensics, triage, metadata, exact/near duplicates, review state/tags, audit trail) |
+| `/ai/batch` | POST | Run/resume local batch AI classification (`force`, `limit`, optional `image_ids`); skips unchanged file+model fingerprints, retries error rows, commits incrementally; HTTP 400 when no trained model exists |
+| `/ai/overview` | GET | Batch AI coverage, batch/current label counts, latest and recent runs |
+| `/ai/results` | GET | Persisted batch AI results ordered for review (`ai_generated` first; optional `label`, `limit`, `offset`) |
+| `/ai/runs` | GET | Recent batch AI run history (`limit`) |
+| `/images/{image_id}/ai` | GET | Current AI result (label, confidence, AI probability, source) and last batch outcome for one image |
+| `/images/{image_id}/review` | GET | Review status, note, tags, and timestamps for one image |
+| `/images/{image_id}/review` | PUT | Update any subset of `review_status`, `note`, `tags` (omitted fields are unchanged; explicit `null`/`[]` clears) |
+| `/review/status-counts` | GET | Counts per review status, including implicit `unreviewed` images and `total` |
+| `/tags` | GET | Distinct normalized investigator tags across the index |
+| `/searches/saved` | GET | List named saved Inspector searches |
+| `/searches/saved` | POST | Create or update a saved search (`name`, `filters` dict incl. optional `sort_by`/`descending`) |
+| `/searches/saved/{search_id}` | DELETE | Delete a saved search |
+| `/forensics/triage` | POST | Run/resume batch forensic + payload triage (`force`, `limit`, optional `image_ids`); skips unchanged files and commits incrementally |
+| `/forensics/triage/overview` | GET | Triage coverage, priority counts, payload-level counts, latest/recent runs |
+| `/forensics/triage/results` | GET | Persisted triage results ordered by advisory review priority (`priority`, `limit`, `offset`) |
+| `/forensics/triage/runs` | GET | Recent triage run history (`limit`) |
+| `/images/{image_id}/triage` | GET | Persisted triage result for one image (or `triage: null`) |
+| `/reports/case` | GET | Build the verifiable case report JSON with SHA-256 manifest and section hashes |
+| `/reports/case/export` | POST | Write the case report JSON to disk (`path` optional; defaults under `reports/`) |
+| `/reports/case/verify` | GET | Verify an exported case report file by `path` (manifest, content hash, section hashes) |
+| `/reports/case/verify` | POST | Verify a case report by `path` or by posting the report dict as `report` |
 | `/lineage/families` | GET | Derivative families reconstructed from exact/near-duplicate links (`min_size`, `limit`) plus summary statistics; each family includes `links` and `link_count` discovery-edge metadata |
 | `/images/{image_id}/lineage` | GET | The derivative family containing one indexed image (`family: null` for isolated images) |
 | `/forensics/payload` | GET | Read-only structural container/hidden-payload scan for an on-disk image (`path`, including classic TIFF); returns metadata only, never raw bytes |
@@ -570,6 +723,38 @@ Invoke-RestMethod http://127.0.0.1:8000/backups
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/backups/restore `
   -ContentType application/json `
   -Body '{"path": "C:\\...\\backups\\database\\sentinel-....db", "confirm": true}'
+
+# Batch forensic triage (run/resume, then inspect the queue)
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/forensics/triage `
+  -ContentType application/json -Body '{"force": false}'
+Invoke-RestMethod http://127.0.0.1:8000/forensics/triage/overview
+Invoke-RestMethod "http://127.0.0.1:8000/forensics/triage/results?priority=high"
+
+# Batch AI classification (requires a trained local model; run/resume, inspect)
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/ai/batch `
+  -ContentType application/json -Body '{"force": false}'
+Invoke-RestMethod http://127.0.0.1:8000/ai/overview
+Invoke-RestMethod "http://127.0.0.1:8000/ai/results?label=ai_generated"
+Invoke-RestMethod http://127.0.0.1:8000/images/1/ai
+
+# Review status, note, tags, and saved searches
+Invoke-RestMethod -Method Put -Uri http://127.0.0.1:8000/images/1/review `
+  -ContentType application/json `
+  -Body '{"review_status": "flagged", "note": "check appended archive", "tags": ["payload", "needs-followup"]}'
+Invoke-RestMethod "http://127.0.0.1:8000/images/search?review_status=flagged&tag=payload"
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/searches/saved `
+  -ContentType application/json -Body '{"name": "Flagged payload", "filters": {"tag": "payload", "review_status": "flagged"}}'
+
+# Exact-group cleanup decision: dismiss (skip) or keep a chosen copy
+Invoke-RestMethod -Method Put -Uri http://127.0.0.1:8000/duplicates/exact/1/decision `
+  -ContentType application/json -Body '{"decision": "dismiss"}'
+
+# Verifiable case report: build, export, and verify offline
+Invoke-RestMethod http://127.0.0.1:8000/reports/case
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/reports/case/export `
+  -ContentType application/json -Body '{"path": "C:\\temp\\case-report.json"}'
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/reports/case/verify `
+  -ContentType application/json -Body '{"path": "C:\\temp\\case-report.json"}'
 ```
 
 ---
@@ -597,8 +782,31 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/backups/restore `
 - **Lineage is advisory:** Derivative families describe relative differences
   from a best-available reference copy; they do not claim which file is the
   original and never affect AI authenticity labels.
+- **Triage is advisory:** Batch forensic triage orders a manual-review queue.
+  Its priority bucket is not an authenticity score or probability, forensic
+  and payload signals stay independent, and triage never feeds AI labels or
+  duplicate detection. Triage is read-only and stores metadata only.
+- **Batch AI classification is honest by construction:** It runs only with a
+  trained local model, labels low-confidence predictions `uncertain`, records
+  unreadable or failed files as `error` (never as a label), and never invokes
+  forensics, payload scans, lineage, triage, or duplicate findings when
+  producing AI labels. Batch results are probabilistic and never a claim of
+  100% certainty.
+- **Annotations are reversible notes:** Review status, notes, tags, saved
+  searches, and duplicate keep/dismiss decisions never modify image files,
+  AI results, forensic scores, or duplicate detection. Decisions are honoured
+  by Bulk Cleanup (dismissed/keep-all groups are skipped; a chosen keeper is
+  protected).
+- **Case-report manifests are self-checks:** The embedded SHA-256 manifest and
+  section hashes detect edits to an exported report, but they are not a
+  notarisation or signature by a trusted third party. Combine with audit
+  ledger snapshots and off-machine custody when stronger guarantees matter.
+- **No raw payload bytes:** Triage, case reports, and the payload scanner store
+  and return offsets, lengths, labels, and statistics only — never the
+  embedded payload content.
 - **No false certainty:** AI detection results are probabilistic. Low
-  confidence yields an "uncertain" label — never a forced guess.
+  confidence yields an "uncertain" label — never a forced guess. A failed or
+  unreadable image is an explicit `error` in batch runs, not an AI label.
 - **Missing metadata ≠ AI-generated:** EXIF absence is treated as supporting
   forensic evidence only, never as proof of AI generation.
 - **Opt-in network features only:** webhooks and metadata sync are disabled
@@ -668,6 +876,35 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/backups/restore `
   windows. Trailing data is searched for known signatures, so unknown custom
   payloads are reported as low-risk appended data rather than identified by
   name. LSB statistics are informational and not a steganography verdict.
+- **Triage priorities are heuristic buckets.** Forensic levels use fixed
+  composite thresholds (`>= 0.50` high, `>= 0.25` medium, `> 0` low) and the
+  payload level comes from the structural scanner's risk level; the review
+  priority is the higher of the two. These thresholds are advisory triage
+  aids, not calibrated probabilities, and real PNG/JPEG noise or metadata can
+  place ordinary images in higher buckets. Re-run with `force=true` after
+  updating scanners or files; unchanged files are skipped by fingerprint
+  (size + mtime).
+- **Case-report verification is offline and self-contained.** The manifest is
+  computed over the report content and can be recomputed by anyone who edits
+  the file; it catches accidental/unsophisticated tampering and integrity
+  drift, not a determined forger. It does not prove when or by whom a report
+  was produced.
+- **Review annotations, saved searches, and duplicate decisions live in the
+  local SQLite index.** They are covered by database backups, not by the audit
+  ledger. Duplicate decisions are keyed by group content SHA-256, so a changed
+  file constitutes a new group and will not inherit the old decision.
+- **Batch AI classification needs a trained model and is sequential.** No
+  checkpoint is bundled, so the batch refuses to run until one is trained or
+  fine-tuned and promoted. The UI processes images one at a time on CPU, which
+  is deliberate for memory use but slow on very large collections; rerunning
+  resumes automatically. Only unchanged files classified by the same model
+  fingerprint are skipped, error rows are retried on every run, and
+  `force=true` is required after upgrading preprocessing or model code without
+  changing the checkpoint file.
+- **Docker image layout.** The app imports itself as the `sentinel` package, so
+  the container keeps the repository at `/workspace/sentinel` with
+  `PYTHONPATH=/workspace`; the compose volume mounts target that path. The
+  dashboard runs via `python run.py --host 0.0.0.0 --port 8501`.
 
 ---
 
@@ -677,7 +914,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/backups/restore `
 python -m pytest tests/ -v
 ```
 
-**207 tests** covering:
+**238 tests** covering:
 
 - SHA-256 exact duplicates across directories
 - Resized, compressed, cropped, rotated near-duplicate detection
@@ -711,7 +948,14 @@ python -m pytest tests/ -v
 - Payload scanner clean containers (including classic TIFF), appended archives/PDF/images, marker-like bytes in appended data, zero padding of any length, bounded tail-window offset accuracy, PE/ELF/private-key signatures, risk levels, bounded LSB statistics, metadata-only output, and missing-file handling
 - Audit ledger sync/verify, chain-link and entry-hash checks, HMAC signature tampering, source-action edits, deleted actions, unanchored actions, wrong-key detection, key-file reuse, export snapshots, standalone offline snapshot verification (tampered entries/metadata, missing key without creating one, unreadable input), and status helper
 - API endpoints for lineage (including link metadata), payload scan, and audit ledger sync/verify/export plus `/audit/verify-export`, including direct SQLite tamper detection
-- Streamlit `AppTest` UI smoke test rendering Overview, Image Inspector, Image Lineage, Bulk Cleanup (plan), Settings (backup), and Audit Ledger (sync, export, and standalone snapshot verification) without exceptions
+- Batch forensic triage: priority combination and error fallback, separate forensic/payload fields, metadata-only payload output, resumable unchanged-file skipping, `force` and `limit`, incremental commits with simulated interruption/resume, and per-file error isolation
+- Batch AI classification: uncertainty-band enforcement, AI probability and `features_used` persistence, upserting the current AI result without duplicates, resumable skipping by file and model fingerprints, `force`/`limit`/`image_ids`, simulated interruption/resume, retrying previous errors, per-file error isolation with no label written, model-unavailable refusal before any run row, overview/run serialisation, and no image bytes stored
+- AI batch API endpoints (`/ai/batch`, `/ai/overview`, `/ai/results`, `/ai/runs`, `/images/{id}/ai`): run/resume, filters and ordering, model-missing HTTP 400, evidence/search integration, and case-report/export/verify inclusion of batch outcomes
+- Review annotations: status/note/tag normalization and validation, subset updates, `reviewed_at` stamping, status counts, tag listing, search/evidence filters (`review_status`, `tag`, `review_priority`), and saved-search round-trip/clamping
+- Duplicate group decisions: dismiss/keep recommendations honoured by Bulk Cleanup, chosen-keeper protection, validation errors, clearing decisions, and survival across a group rebuild/rescan (keyed by content SHA-256)
+- Verifiable case reports: manifest content and section hashes, tampered content/section/extra-section/missing-manifest detection, JSON/CSV/PDF export, offline file verification, and no raw payload bytes in any output
+- Packaging configuration checks: Dockerfile `CMD` uses real `run.py` flags and importable layout, compose volumes match the image workdir, PyInstaller spec paths/`PYZ` arguments, README examples use real flags, `run.py --help` without `PYTHONPATH`, and release workflow verification
+- Streamlit `AppTest` UI smoke tests rendering Overview, Image Inspector (review/note/tag save and saved-search load), Image Lineage, Exact Duplicates (keep-all decision), Near Duplicates (on-demand visual diff), AI Image Detection (batch run, results, single-image inference save, AI probability), Bulk Cleanup (plan), Settings (backup), Audit Ledger (sync, export, and standalone snapshot verification), Forensic Triage (batch run), and Reports (case report export and verification) without exceptions
 
 ---
 
@@ -768,6 +1012,7 @@ sentinel/
 │   │   ├── notifications.py  # signed metadata-only webhooks
 │   │   ├── metadata_sync.py  # metadata-only snapshot export/push
 │   │   ├── search.py         # image search + unified evidence bundle
+│   │   ├── review.py         # review status, notes, tags, saved searches, duplicate decisions
 │   │   ├── lineage.py        # derivative family reconstruction (read-only)
 │   │   ├── audit_ledger.py   # hash-chained, HMAC-signed audit ledger
 │   │   └── backup.py         # verified SQLite backup/restore
@@ -789,6 +1034,7 @@ sentinel/
 │   │   ├── classifier.py
 │   │   ├── training.py
 │   │   ├── inference.py
+│   │   ├── batch.py           # resumable batch AI classification + run history
 │   │   ├── evaluation.py
 │   │   ├── explainability.py
 │   │   ├── robustness.py
@@ -799,6 +1045,7 @@ sentinel/
 │   │   ├── noise_analysis.py
 │   │   ├── forensic_engine.py
 │   │   ├── payload_scan.py   # container / hidden-payload scanner
+│   │   ├── triage.py         # resumable batch forensic + payload triage
 │   │   └── tamper_detection.py
 │   ├── management/
 │   │   ├── recommendations.py
@@ -806,7 +1053,8 @@ sentinel/
 │   │   ├── bulk.py           # quarantine-only bulk cleanup planner/executor
 │   │   └── deletion.py
 │   ├── reports/
-│   │   └── pdf_report.py
+│   │   ├── case_report.py    # verifiable case report build/export/verify
+│   │   └── pdf_report.py     # scan + case report PDF generation
 │   └── ui/
 │       ├── common.py
 │       ├── dashboard.py
@@ -814,13 +1062,14 @@ sentinel/
 │       ├── duplicate_page.py
 │       ├── ai_detection_page.py
 │       ├── forensic_page.py
-│       ├── inspector_page.py  # searchable image inspector + evidence tabs
+│       ├── triage_page.py     # batch forensic triage queue UI
+│       ├── inspector_page.py  # search, saved searches, review/tags + evidence tabs
 │       ├── lineage_page.py    # derivative family tree UI
 │       ├── finetune_page.py
 │       ├── automation_page.py
 │       ├── cleanup_page.py    # bulk cleanup plan/execute UI
 │       ├── audit_page.py      # audit ledger sync/verify/export UI
-│       ├── reports_page.py
+│       ├── reports_page.py    # scan + verifiable case report UI
 │       └── settings_page.py   # paths, quarantine, backup & restore
 ├── models/               # trained AI models (runtime)
 ├── datasets/             # training datasets (runtime)
@@ -856,6 +1105,12 @@ sentinel/
 │   ├── test_audit_ledger.py
 │   ├── test_api_workflow.py
 │   ├── test_novel_features_api.py
+│   ├── test_triage.py            # batch triage runner/serialisation
+│   ├── test_review_and_reports.py # annotations, decisions, case reports
+│   ├── test_triage_review_api.py # triage/review/decision/case-report API
+│   ├── test_ai_batch.py          # batch AI runner/resume/serialisation
+│   ├── test_ai_batch_api.py      # AI batch + evidence/report API
+│   ├── test_packaging.py         # Dockerfile/spec/README/release checks
 │   └── test_ui_smoke.py
 ├── sample_images/
 └── ...
@@ -896,6 +1151,13 @@ sentinel/
 - [x] Image Lineage - Derivative family reconstruction with canonical reference, depth, and relative scaling/crop/format/encoding signals (`app/core/lineage.py`, `app/ui/lineage_page.py`, `/lineage` API)
 - [x] Hidden Payload Scanner - Read-only container anomaly scan for appended data, embedded signatures, and informational LSB statistics (`app/forensics/payload_scan.py`, Forensics page, `/forensics/payload` API)
 - [x] Audit Ledger - Hash-chained, HMAC-signed ledger over user actions with sync, verification, tamper detection, and JSON export (`app/core/audit_ledger.py`, `app/ui/audit_page.py`, `/audit` API)
+- [x] Batch Forensic Triage - Resumable batch forensic + payload triage over all indexed images with a priority review queue (`app/forensics/triage.py`, `app/ui/triage_page.py`, `/forensics/triage` API)
+- [x] Tags, Notes, Saved Searches & Review Status - Reversible investigator annotations with filters and named saved searches (`app/core/review.py`, Inspector page, `/images/{id}/review`, `/searches/saved` API)
+- [x] Duplicate Group Decisions - Persistent keep/dismiss decisions keyed by group content SHA-256, honoured by Bulk Cleanup (`app/core/review.py`, Exact Duplicates page, `/duplicates/exact/{id}/decision` API)
+- [x] Verifiable Case Reports - SHA-256 manifest over full case content with per-section hashes and offline verification, exported as JSON/CSV/PDF (`app/reports/case_report.py`, Reports page, `/reports/case` API)
+- [x] Packaging Fixes - Working Docker `CMD`/importable layout, corrected PyInstaller spec paths/`PYZ`, accurate launcher docs, and release-workflow executable verification (`Dockerfile`, `sentinel.spec`, `run.py`, `tests/test_packaging.py`)
+- [x] Resumable Batch AI Classification - Local-model batch classification over indexed images with persisted outcomes, run history, file+model fingerprint skipping, `force`/`limit`/`image_ids`, error retry, and API/UI/case-report integration (`app/ai_detection/batch.py`, AI Image Detection page, `/ai` API)
+- [x] Near-Duplicate Visual Diff - On-demand pixel-level difference heatmap with pixel-diff percent, mean absolute difference, structural-similarity proxy, and PNG download on the Near Duplicates page (`app/ui/duplicate_page.py`)
 
 ---
 

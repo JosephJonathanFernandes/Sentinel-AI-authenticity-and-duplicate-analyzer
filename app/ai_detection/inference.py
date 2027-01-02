@@ -10,13 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional
 
-import numpy as np
 import torch
-import torch.nn.functional as F
 from PIL import Image, UnidentifiedImageError
-from torchvision import transforms
 
 from .classifier import LightweightCNN, load_model
 from .preprocessing import get_eval_transform
@@ -24,6 +21,9 @@ from .preprocessing import get_eval_transform
 LABEL_AUTHENTIC = "authentic"
 LABEL_AI_GENERATED = "ai_generated"
 LABEL_UNCERTAIN = "uncertain"
+
+# Label recorded on stored results for the bundled LightweightCNN architecture.
+MODEL_VERSION = "lightweight_cnn_v1"
 
 
 @dataclass

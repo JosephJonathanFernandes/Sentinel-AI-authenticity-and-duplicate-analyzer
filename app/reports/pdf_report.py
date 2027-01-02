@@ -258,6 +258,416 @@ def generate_pdf_report(report: dict) -> bytes:
     return pdf_bytes
 
 
+def _xml_escape(value) -> str:
+    """Escape text for ReportLab Paragraph markup."""
+    return (
+        str(value)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _case_table(rows: list[list[str]], col_widths: list[float], font_size: float = 7.5):
+    """Build a styled report table for the case report PDF."""
+    table = Table(rows, colWidths=col_widths, repeatRows=1)
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#16213e")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), font_size),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cccccc")),
+                (
+                    "ROWBACKGROUNDS",
+                    (0, 1),
+                    (-1, -1),
+                    [colors.white, colors.HexColor("#f2f2f2")],
+                ),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    return table
+
+
+def generate_case_report_pdf(report: dict) -> bytes:
+    """Generate a PDF from a verifiable case report dictionary.
+
+    Includes the integrity manifest (content and section SHA-256 hashes),
+    summary, review/triage status, duplicate groups, near pairs, AI results,
+    lineage summary, forensic triage findings, payload findings, annotations,
+    and audit-ledger state.  Rows are capped for readability; the JSON export
+    remains the complete machine-verifiable artefact.
+    """
+    styles = _styles()
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=letter,
+        leftMargin=0.75 * inch,
+        rightMargin=0.75 * inch,
+        topMargin=0.75 * inch,
+        bottomMargin=0.85 * inch,
+        title=report.get("title") or "SENTINEL Case Report",
+        author="Sentinel — Image Authenticity & Duplicate Analyzer",
+    )
+
+    story: list = []
+    story.append(
+        Paragraph(
+            _xml_escape(report.get("title") or "SENTINEL — Case Report"),
+            styles["title"],
+        )
+    )
+    story.append(
+        Paragraph(
+            f"Generated: {_xml_escape(report.get('generated_at', ''))} · "
+            f"Report version: {_xml_escape(report.get('report_version', ''))}",
+            styles["small"],
+        )
+    )
+    story.append(Spacer(1, 8))
+
+    # ---- Integrity manifest ----
+    story.append(Paragraph("1. Integrity Manifest", styles["h2"]))
+    manifest = report.get("manifest") or {}
+    story.append(
+        Paragraph(
+            "SHA-256 digest of the canonical JSON report content (excluding the "
+            "manifest). Verify the exported JSON with verify_case_report() or "
+            "any SHA-256 tool. This is a self-check, not a notarisation.",
+            styles["small"],
+        )
+    )
+    story.append(Spacer(1, 4))
+    manifest_rows = [
+        ["Field", "Value"],
+        ["Algorithm", str(manifest.get("algorithm", ""))],
+        ["Report type", str(manifest.get("report_type", ""))],
+        ["Report version", str(manifest.get("report_version", ""))],
+        ["Content SHA-256", str(manifest.get("content_sha256", ""))],
+    ]
+    story.append(
+        _case_table(manifest_rows, [1.5 * inch, 5.0 * inch], font_size=7.5)
+    )
+    story.append(Spacer(1, 6))
+    section_hashes = manifest.get("section_hashes") or {}
+    if section_hashes:
+        section_rows = [["Section", "SHA-256"]]
+        for section, digest in sorted(section_hashes.items()):
+            section_rows.append([str(section), str(digest)])
+        story.append(
+            _case_table(section_rows, [1.8 * inch, 4.7 * inch], font_size=6.5)
+        )
+    story.append(Spacer(1, 8))
+
+    # ---- Summary ----
+    story.append(Paragraph("2. Case Summary", styles["h2"]))
+    summary = report.get("summary") or {}
+    triage = summary.get("triage") or {}
+    ai_batch = summary.get("ai_batch") or {}
+    review_counts = summary.get("review_status_counts") or {}
+    summary_rows = [
+        ["Metric", "Value"],
+        ["Total images", str(summary.get("total_images", 0))],
+        ["Exact duplicate groups", str(summary.get("exact_duplicate_groups", 0))],
+        ["Near-duplicate pairs", str(summary.get("near_duplicate_pairs", 0))],
+        [
+            "Potential savings (bytes)",
+            str(summary.get("potential_savings_bytes", 0)),
+        ],
+        ["AI generated", str(summary.get("ai_generated_count", 0))],
+        ["AI authentic", str(summary.get("ai_authentic_count", 0))],
+        ["AI uncertain", str(summary.get("ai_uncertain_count", 0))],
+        [
+            "AI batch coverage",
+            f"{ai_batch.get('batch_results', 0)} / "
+            f"{ai_batch.get('indexed_images', 0)} indexed",
+        ],
+        [
+            "AI batch errors",
+            str((ai_batch.get("by_label") or {}).get("error", 0)),
+        ],
+        ["Annotated images", str(summary.get("annotated_images", 0))],
+        [
+            "Review statuses",
+            ", ".join(f"{k}: {v}" for k, v in sorted(review_counts.items())),
+        ],
+        [
+            "Triage coverage",
+            f"{triage.get('triaged_images', 0)} / "
+            f"{triage.get('indexed_images', 0)} indexed",
+        ],
+        [
+            "Triage priorities",
+            ", ".join(
+                f"{k}: {v}" for k, v in sorted((triage.get("by_priority") or {}).items())
+            ),
+        ],
+        ["Payload findings", str(summary.get("payload_finding_count", 0))],
+        ["Audit ledger status", str(summary.get("audit_status", "unknown"))],
+    ]
+    story.append(_case_table(summary_rows, [2.2 * inch, 4.3 * inch], font_size=8))
+    story.append(Spacer(1, 8))
+
+    # ---- Exact duplicates ----
+    story.append(Paragraph("3. Exact Duplicate Groups", styles["h2"]))
+    groups = report.get("exact_duplicate_groups") or []
+    if not groups:
+        story.append(Paragraph("No exact duplicate groups recorded.", styles["body"]))
+    else:
+        group_rows = [
+            ["Group", "Files", "Redundant (bytes)", "Decision", "Keeper"]
+        ]
+        for group in groups[:50]:
+            decision = group.get("decision") or {}
+            group_rows.append(
+                [
+                    str(group.get("group_id")),
+                    str(group.get("file_count")),
+                    str(group.get("redundant_size_bytes")),
+                    str(decision.get("decision") or "—"),
+                    str(decision.get("keep_file_name") or "—"),
+                ]
+            )
+        story.append(
+            _case_table(
+                group_rows,
+                [0.6 * inch, 0.6 * inch, 1.4 * inch, 1.0 * inch, 2.0 * inch],
+                font_size=7.5,
+            )
+        )
+        if len(groups) > 50:
+            story.append(
+                Paragraph(
+                    f"Showing first 50 of {len(groups)} groups (see JSON for all).",
+                    styles["small"],
+                )
+            )
+    story.append(Spacer(1, 8))
+
+    # ---- AI results ----
+    story.append(Paragraph("4. AI Detection Results (independent engine)", styles["h2"]))
+    ai_results = report.get("ai_detection_results") or []
+    if not ai_results:
+        story.append(Paragraph("No AI detection results recorded.", styles["body"]))
+    else:
+        ai_rows = [["Image", "Label", "Confidence", "Model version"]]
+        for result in ai_results[:50]:
+            ai_rows.append(
+                [
+                    str(result.get("file_name", ""))[:32],
+                    str(result.get("label", "")).replace("_", " ").title(),
+                    f"{float(result.get('confidence') or 0):.0%}",
+                    str(result.get("model_version") or "—"),
+                ]
+            )
+        story.append(
+            _case_table(
+                ai_rows,
+                [2.1 * inch, 1.3 * inch, 0.9 * inch, 1.5 * inch],
+                font_size=7.5,
+            )
+        )
+        if len(ai_results) > 50:
+            story.append(
+                Paragraph(
+                    f"Showing first 50 of {len(ai_results)} results (see JSON for all).",
+                    styles["small"],
+                )
+            )
+    ai_batch_rows = report.get("ai_batch_results") or []
+    if ai_batch_rows:
+        batch_errors = [
+            row for row in ai_batch_rows if row.get("label") == "error"
+        ]
+        coverage = (
+            f"Batch AI coverage: {len(ai_batch_rows)} images processed "
+            f"({len(ai_batch_rows) - len(batch_errors)} classified, "
+            f"{len(batch_errors)} errors). Labels are probabilistic model "
+            "outputs, independent of forensic and duplicate findings."
+        )
+        story.append(Paragraph(coverage, styles["small"]))
+        if batch_errors:
+            error_rows = [["Image", "Error"]]
+            for row in batch_errors[:10]:
+                error_rows.append(
+                    [
+                        str(row.get("file_name") or row.get("image_id") or "")[:32],
+                        str(row.get("error") or "")[:110],
+                    ]
+                )
+            story.append(Spacer(1, 4))
+            story.append(
+                _case_table(
+                    error_rows,
+                    [1.8 * inch, 4.7 * inch],
+                    font_size=7,
+                )
+            )
+    story.append(Spacer(1, 8))
+
+    # ---- Triage findings ----
+    story.append(Paragraph("5. Forensic Triage Findings (advisory)", styles["h2"]))
+    triage_rows = report.get("forensic_triage_results") or []
+    if not triage_rows:
+        story.append(
+            Paragraph("No batch forensic triage results recorded.", styles["body"])
+        )
+    else:
+        rows = [["Image", "Priority", "Forensic", "Payload", "Trailing", "Sigs"]]
+        for row in triage_rows[:50]:
+            rows.append(
+                [
+                    str(row.get("file_name") or "")[:30],
+                    str(row.get("review_priority") or ""),
+                    str(row.get("forensic_level") or ""),
+                    str(row.get("payload_level") or ""),
+                    str(row.get("trailing_bytes") or 0),
+                    str(row.get("signature_count") or 0),
+                ]
+            )
+        story.append(
+            _case_table(
+                rows,
+                [1.7 * inch, 0.7 * inch, 0.7 * inch, 0.7 * inch, 0.8 * inch, 0.5 * inch],
+                font_size=7.5,
+            )
+        )
+        if len(triage_rows) > 50:
+            story.append(
+                Paragraph(
+                    f"Showing first 50 of {len(triage_rows)} triage rows (see JSON for all).",
+                    styles["small"],
+                )
+            )
+    story.append(Spacer(1, 8))
+
+    # ---- Payload findings ----
+    story.append(Paragraph("6. Payload / Container Findings", styles["h2"]))
+    findings = report.get("payload_findings") or []
+    if not findings:
+        story.append(
+            Paragraph("No payload or container anomalies recorded.", styles["body"])
+        )
+    else:
+        rows = [["Image", "Level", "Format", "Trailing", "Signatures", "Error"]]
+        for finding in findings[:50]:
+            rows.append(
+                [
+                    str(finding.get("file_name") or "")[:28],
+                    str(finding.get("payload_level") or ""),
+                    str(finding.get("detected_format") or "—"),
+                    str(finding.get("trailing_bytes") or 0),
+                    str(finding.get("signature_count") or 0),
+                    str(finding.get("payload_error") or "—")[:24],
+                ]
+            )
+        story.append(
+            _case_table(
+                rows,
+                [1.6 * inch, 0.6 * inch, 0.7 * inch, 0.7 * inch, 0.8 * inch, 1.5 * inch],
+                font_size=7.5,
+            )
+        )
+        story.append(
+            Paragraph(
+                "Payload findings describe appended data and embedded signatures "
+                "read-only; raw embedded bytes are never included.",
+                styles["small"],
+            )
+        )
+    story.append(Spacer(1, 8))
+
+    # ---- Annotations ----
+    story.append(Paragraph("7. Investigator Annotations", styles["h2"]))
+    annotations = report.get("image_annotations") or []
+    if not annotations:
+        story.append(Paragraph("No review notes, tags, or statuses recorded.", styles["body"]))
+    else:
+        rows = [["Image", "Status", "Tags", "Note"]]
+        for annotation in annotations[:50]:
+            rows.append(
+                [
+                    str(annotation.get("file_name") or "")[:26],
+                    str(annotation.get("review_status") or ""),
+                    ", ".join(annotation.get("tags") or [])[:30],
+                    str(annotation.get("note") or "")[:60],
+                ]
+            )
+        story.append(
+            _case_table(
+                rows,
+                [1.5 * inch, 0.8 * inch, 1.3 * inch, 2.4 * inch],
+                font_size=7,
+            )
+        )
+        if len(annotations) > 50:
+            story.append(
+                Paragraph(
+                    f"Showing first 50 of {len(annotations)} annotations (see JSON for all).",
+                    styles["small"],
+                )
+            )
+    story.append(Spacer(1, 8))
+
+    # ---- Lineage ----
+    story.append(Paragraph("8. Image Lineage (advisory)", styles["h2"]))
+    lineage = report.get("lineage") or {}
+    lineage_summary = lineage.get("summary") or {}
+    line = ", ".join(f"{key}: {value}" for key, value in sorted(lineage_summary.items()))
+    story.append(
+        Paragraph(
+            _xml_escape(line or "No derivative families reconstructed."),
+            styles["small"],
+        )
+    )
+    story.append(Spacer(1, 8))
+
+    # ---- Audit ledger ----
+    story.append(Paragraph("9. Audit Ledger State", styles["h2"]))
+    audit = report.get("audit_ledger") or {}
+    verification = audit.get("verification") or {}
+    audit_rows = [
+        ["Field", "Value"],
+        ["Status", str(verification.get("status", "unknown"))],
+        ["Valid", str(verification.get("valid", ""))],
+        ["Entries", str(audit.get("entry_count", verification.get("entries_checked", 0)))],
+        ["Actions checked", str(verification.get("actions_checked", 0))],
+        ["Last hash", str(audit.get("last_hash", ""))],
+    ]
+    story.append(_case_table(audit_rows, [1.7 * inch, 4.8 * inch], font_size=7.5))
+    if verification.get("problems"):
+        story.append(
+            Paragraph(
+                _xml_escape(
+                    "Problems: " + "; ".join(str(p) for p in verification["problems"])
+                ),
+                styles["small"],
+            )
+        )
+    story.append(Spacer(1, 10))
+
+    story.append(
+        Paragraph(
+            _xml_escape(
+                report.get("disclaimer")
+                or "All processing performed locally. AI results are probabilistic."
+            ),
+            styles["small"],
+        )
+    )
+
+    doc.build(story, onFirstPage=_header_footer, onLaterPages=_header_footer)
+    pdf_bytes = buf.getvalue()
+    buf.close()
+    return pdf_bytes
+
+
 def save_pdf_report(report: dict, output_path: Optional[str] = None) -> str:
     """Generate a PDF report and save it to disk.
 

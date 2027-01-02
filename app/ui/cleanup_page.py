@@ -53,6 +53,11 @@ def render_cleanup_page() -> None:
             "unreadable that still exist on disk."
         ),
     )
+    st.caption(
+        "Exact-duplicate groups marked **dismiss** (or **keep all copies**) on "
+        "the Exact Duplicates page are skipped, and an investigator-chosen "
+        "keeper is protected from every cleanup scope."
+    )
 
     if st.button("Build cleanup plan (dry run)", type="primary"):
         scope_keys = [_SCOPE_OPTIONS[label] for label in selected]

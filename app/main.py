@@ -32,6 +32,38 @@ from .core.audit_ledger import (
     verify_exported_ledger,
 )
 from .forensics.payload_scan import scan_payload
+from .forensics.triage import (
+    run_triage,
+    triage_overview,
+    triage_result_as_dict,
+    triage_run_as_dict,
+)
+from .ai_detection.batch import (
+    AIBatchModelUnavailable,
+    ai_batch_overview,
+    ai_batch_result_as_dict,
+    ai_batch_run_as_dict,
+    ai_result_as_dict,
+    run_ai_batch,
+)
+from .core.review import (
+    clear_group_decision,
+    delete_saved_search,
+    filters_from_dict,
+    get_group_decisions,
+    get_review_state,
+    list_saved_searches,
+    review_status_counts,
+    save_search,
+    set_group_decision,
+    update_review,
+)
+from .reports.case_report import (
+    CaseReportError,
+    build_case_report,
+    export_case_report,
+    verify_case_report,
+)
 from .management.bulk import BulkCleanupPlanner, execute_plan
 from .core.metadata_sync import (
     MetadataSyncClient,
@@ -108,6 +140,44 @@ class AuditExportRequest(BaseModel):
     path: Optional[str] = None
 
 
+class TriageRunRequest(BaseModel):
+    force: bool = False
+    limit: Optional[int] = None
+    image_ids: Optional[list[int]] = None
+
+
+class AIBatchRequest(BaseModel):
+    force: bool = False
+    limit: Optional[int] = None
+    image_ids: Optional[list[int]] = None
+
+
+class ReviewUpdateRequest(BaseModel):
+    review_status: Optional[str] = None
+    note: Optional[str] = None
+    tags: Optional[list[str]] = None
+
+
+class SavedSearchRequest(BaseModel):
+    name: str
+    filters: dict = {}
+
+
+class GroupDecisionRequest(BaseModel):
+    decision: str
+    keep_image_id: Optional[int] = None
+    note: Optional[str] = None
+
+
+class CaseReportExportRequest(BaseModel):
+    path: Optional[str] = None
+
+
+class CaseReportVerifyRequest(BaseModel):
+    path: Optional[str] = None
+    report: Optional[dict] = None
+
+
 class DuplicateGroupOut(BaseModel):
     group_id: int
     sha256: str
@@ -115,6 +185,7 @@ class DuplicateGroupOut(BaseModel):
     total_size_bytes: int
     redundant_size_bytes: int
     members: list[dict]
+    decision: Optional[dict] = None
 
 
 class NearDuplicatePairOut(BaseModel):
@@ -290,6 +361,7 @@ def list_exact_duplicates():
     engine = _get_engine()
     with get_session(engine) as session:
         groups = repo.get_exact_groups(session)
+        decisions = get_group_decisions(session)
         result = []
         for g in groups:
             members = [
@@ -305,6 +377,7 @@ def list_exact_duplicates():
                 }
                 for m in g.members
             ]
+            decision = decisions.get(g.sha256)
             result.append(
                 DuplicateGroupOut(
                     group_id=g.id,
@@ -313,6 +386,7 @@ def list_exact_duplicates():
                     total_size_bytes=g.total_size_bytes,
                     redundant_size_bytes=g.redundant_size_bytes,
                     members=members,
+                    decision=decision.as_dict() if decision is not None else None,
                 )
             )
         return result
@@ -496,6 +570,9 @@ def search_images_endpoint(
     directory: str = "",
     corrupted_only: bool = False,
     duplicates_only: bool = False,
+    review_status: Optional[str] = None,
+    tag: str = "",
+    review_priority: Optional[str] = None,
     sort_by: str = "file_name",
     descending: bool = False,
     limit: int = Query(100, ge=1, le=500),
@@ -514,6 +591,9 @@ def search_images_endpoint(
         directory=directory,
         corrupted_only=corrupted_only,
         duplicates_only=duplicates_only,
+        review_status=review_status,
+        tag=tag,
+        review_priority=review_priority,
     )
     with get_session(engine) as session:
         results = search_images(
@@ -561,16 +641,7 @@ def image_evidence(image_id: int):
                 "is_corrupted": image.is_corrupted,
             },
             "file_exists": evidence.file_exists,
-            "ai_result": (
-                {
-                    "label": ai.label,
-                    "confidence": ai.confidence,
-                    "model_version": ai.model_version,
-                    "explanation": ai.explanation,
-                }
-                if ai is not None
-                else None
-            ),
+            "ai_result": ai_result_as_dict(ai) if ai is not None else None,
             "forensic": (
                 {
                     "fft_energy_ratio": forensic.fft_energy_ratio,
@@ -640,6 +711,12 @@ def image_evidence(image_id: int):
                 }
                 for action in evidence.user_actions
             ],
+            "review": get_review_state(session, image_id).as_dict(),
+            "triage": (
+                triage_result_as_dict(evidence.triage)
+                if evidence.triage is not None
+                else None
+            ),
         }
 
 
@@ -865,3 +942,365 @@ def audit_verify_export_endpoint(path: str = Query(..., min_length=1)):
     except AuditSnapshotError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return result.as_dict()
+
+
+# ---------------------------------------------------------------------------
+# Batch forensic triage (advisory, read-only, resumable)
+# ---------------------------------------------------------------------------
+@app.post("/forensics/triage")
+def triage_run_endpoint(request: TriageRunRequest):
+    """Run or resume batch forensic + payload triage over indexed images.
+
+    Re-running skips images whose file size and mtime are unchanged unless
+    ``force=true``; an interrupted run continues with the remaining images.
+    Results are advisory review-queue entries, never authenticity verdicts.
+    """
+    engine = _get_engine()
+    try:
+        with get_session(engine) as session:
+            summary = run_triage(
+                session,
+                force=request.force,
+                image_ids=request.image_ids,
+                limit=request.limit,
+            )
+    except Exception as exc:  # pragma: no cover - defensive API guard
+        raise HTTPException(status_code=500, detail=str(exc))
+    return summary.as_dict()
+
+
+@app.get("/forensics/triage/overview")
+def triage_overview_endpoint():
+    """Return triage coverage, review-priority counts, and recent runs."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        return triage_overview(session)
+
+
+@app.get("/forensics/triage/results")
+def triage_results_endpoint(
+    priority: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+):
+    """List persisted triage results ordered by review priority."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        rows = repo.list_triage_results(
+            session, priority=priority, limit=limit, offset=offset
+        )
+        total = repo.count_triage_results(session, priority=priority)
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "results": [triage_result_as_dict(row) for row in rows],
+        }
+
+
+@app.get("/forensics/triage/runs")
+def triage_runs_endpoint(limit: int = Query(10, ge=1, le=100)):
+    """List recent batch triage runs (progress and counts)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        runs = repo.list_triage_runs(session, limit=limit)
+        return {
+            "runs": [triage_run_as_dict(run) for run in runs],
+        }
+
+
+@app.get("/images/{image_id}/triage")
+def image_triage_endpoint(image_id: int):
+    """Return the persisted triage result for one image (or null if untriaged)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        if session.get(models.Image, image_id) is None:
+            raise HTTPException(status_code=404, detail="Image not found")
+        row = repo.get_triage_result(session, image_id)
+        return {
+            "image_id": image_id,
+            "triage": triage_result_as_dict(row) if row is not None else None,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Resumable batch AI classification (independent, local model only)
+# ---------------------------------------------------------------------------
+@app.post("/ai/batch")
+def ai_batch_run_endpoint(request: AIBatchRequest):
+    """Run or resume batch AI classification over indexed images.
+
+    Re-running skips images whose file fingerprint and model fingerprint are
+    unchanged unless ``force=true``.  Predictions below the uncertainty
+    threshold stay ``uncertain``; per-image failures are recorded as ``error``
+    and never become a label.  Requires a trained local model (HTTP 400 when
+    none exists) — results are never fabricated.
+    """
+    engine = _get_engine()
+    try:
+        with get_session(engine) as session:
+            summary = run_ai_batch(
+                session,
+                force=request.force,
+                image_ids=request.image_ids,
+                limit=request.limit,
+            )
+    except AIBatchModelUnavailable as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:  # pragma: no cover - defensive API guard
+        raise HTTPException(status_code=500, detail=str(exc))
+    return summary.as_dict()
+
+
+@app.get("/ai/overview")
+def ai_overview_endpoint():
+    """Return batch classification coverage, label counts, and recent runs."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        return ai_batch_overview(session)
+
+
+@app.get("/ai/results")
+def ai_results_endpoint(
+    label: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+):
+    """List persisted batch AI results ordered for review (AI-generated first)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        rows = repo.list_ai_batch_results(
+            session, label=label, limit=limit, offset=offset
+        )
+        total = repo.count_ai_batch_results(session, label=label)
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "results": [ai_batch_result_as_dict(row) for row in rows],
+        }
+
+
+@app.get("/ai/runs")
+def ai_runs_endpoint(limit: int = Query(10, ge=1, le=100)):
+    """List recent batch AI classification runs (progress, counts, model)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        runs = repo.list_ai_batch_runs(session, limit=limit)
+        return {
+            "runs": [ai_batch_run_as_dict(run) for run in runs],
+        }
+
+
+@app.get("/images/{image_id}/ai")
+def image_ai_endpoint(image_id: int):
+    """Return the current AI result and last batch outcome for one image."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        if session.get(models.Image, image_id) is None:
+            raise HTTPException(status_code=404, detail="Image not found")
+        current = repo.get_ai_result(session, image_id)
+        batch = repo.get_ai_batch_result(session, image_id)
+        return {
+            "image_id": image_id,
+            "ai_result": ai_result_as_dict(current) if current is not None else None,
+            "batch": ai_batch_result_as_dict(batch) if batch is not None else None,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Investigator annotations: review status, notes, tags, saved searches
+# ---------------------------------------------------------------------------
+@app.get("/images/{image_id}/review")
+def get_image_review_endpoint(image_id: int):
+    """Return the review status, note, and tags for one image."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        if session.get(models.Image, image_id) is None:
+            raise HTTPException(status_code=404, detail="Image not found")
+        return get_review_state(session, image_id).as_dict()
+
+
+@app.put("/images/{image_id}/review")
+def update_image_review_endpoint(image_id: int, request: ReviewUpdateRequest):
+    """Update a subset of review status, note, and tags for one image."""
+    fields = request.model_fields_set
+    kwargs: dict = {}
+    if "review_status" in fields:
+        kwargs["review_status"] = request.review_status
+    if "note" in fields:
+        kwargs["note"] = request.note
+    if "tags" in fields:
+        kwargs["tags"] = request.tags or []
+    if not kwargs:
+        raise HTTPException(status_code=400, detail="No review fields supplied")
+
+    engine = _get_engine()
+    with get_session(engine) as session:
+        try:
+            state = update_review(session, image_id, **kwargs)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        session.commit()
+        return state.as_dict()
+
+
+@app.get("/review/status-counts")
+def review_status_counts_endpoint():
+    """Count images per review status (including implicit unreviewed)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        return review_status_counts(session)
+
+
+@app.get("/tags")
+def tags_endpoint():
+    """List distinct investigator tags across the index."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        return {"tags": repo.list_distinct_tags(session)}
+
+
+@app.get("/searches/saved")
+def saved_searches_endpoint():
+    """List persisted Image Inspector searches."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        return {
+            "searches": [search.as_dict() for search in list_saved_searches(session)]
+        }
+
+
+@app.post("/searches/saved")
+def save_search_endpoint(request: SavedSearchRequest):
+    """Create or update a named saved search."""
+    engine = _get_engine()
+    try:
+        filters, sort_by, descending = filters_from_dict(request.filters)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid filters: {exc}")
+    with get_session(engine) as session:
+        try:
+            saved = save_search(
+                session,
+                request.name,
+                filters,
+                sort_by=sort_by,
+                descending=descending,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        session.commit()
+        return saved.as_dict()
+
+
+@app.delete("/searches/saved/{search_id}")
+def delete_saved_search_endpoint(search_id: int):
+    """Delete a saved search by id."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        if not delete_saved_search(session, search_id):
+            raise HTTPException(status_code=404, detail="Saved search not found")
+        session.commit()
+        return {"deleted": True, "id": search_id}
+
+
+# ---------------------------------------------------------------------------
+# Exact duplicate-group keep / dismiss decisions
+# ---------------------------------------------------------------------------
+@app.put("/duplicates/exact/{group_id}/decision")
+def set_group_decision_endpoint(group_id: int, request: GroupDecisionRequest):
+    """Persist a keep/dismiss decision for an exact-duplicate group.
+
+    Decisions are keyed by the group's content SHA-256 so they survive
+    rescans. ``dismiss`` removes the group from bulk cleanup plans; ``keep``
+    with a ``keep_image_id`` protects that copy and proposes the others.
+    """
+    engine = _get_engine()
+    with get_session(engine) as session:
+        try:
+            decision = set_group_decision(
+                session,
+                group_id,
+                request.decision,
+                keep_image_id=request.keep_image_id,
+                note=request.note,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        session.commit()
+        return decision.as_dict()
+
+
+@app.delete("/duplicates/exact/{group_id}/decision")
+def clear_group_decision_endpoint(group_id: int):
+    """Clear a persisted decision for an exact-duplicate group."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        try:
+            cleared = clear_group_decision(session, group_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        session.commit()
+        return {"cleared": cleared, "group_id": group_id}
+
+
+# ---------------------------------------------------------------------------
+# Verifiable case reports (with SHA-256 integrity manifest)
+# ---------------------------------------------------------------------------
+@app.get("/reports/case")
+def case_report_endpoint():
+    """Build and return a verifiable case report (JSON, with manifest)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        return build_case_report(session)
+
+
+@app.post("/reports/case/export")
+def case_report_export_endpoint(request: CaseReportExportRequest):
+    """Write a verifiable case report JSON to disk (defaults under reports/)."""
+    engine = _get_engine()
+    with get_session(engine) as session:
+        written, report = export_case_report(session, request.path)
+    manifest = report["manifest"]
+    return {
+        "path": str(written),
+        "report_type": report["report_type"],
+        "report_version": report["report_version"],
+        "generated_at": report["generated_at"],
+        "content_sha256": manifest["content_sha256"],
+        "section_count": len(manifest["section_hashes"]),
+        "summary": report["summary"],
+    }
+
+
+@app.get("/reports/case/verify")
+def case_report_verify_path_endpoint(path: str = Query(..., min_length=1)):
+    """Verify an exported case report JSON file offline."""
+    try:
+        verification = verify_case_report(path)
+    except CaseReportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return verification.as_dict()
+
+
+@app.post("/reports/case/verify")
+def case_report_verify_endpoint(request: CaseReportVerifyRequest):
+    """Verify an exported case report by path or by posting the JSON report."""
+    if request.path:
+        source = request.path
+    elif request.report is not None:
+        source = request.report
+    else:
+        raise HTTPException(
+            status_code=400, detail="Provide either 'path' or 'report'"
+        )
+    try:
+        verification = verify_case_report(source)
+    except CaseReportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return verification.as_dict()

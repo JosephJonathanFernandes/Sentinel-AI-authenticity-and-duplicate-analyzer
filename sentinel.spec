@@ -1,6 +1,6 @@
 # Sentinel PyInstaller spec file.
-# Build a single-file Windows executable:
-#     pyinstaller sentinel.spec
+# Build a single-file Windows executable from the repository root:
+#     pyinstaller sentinel.spec --clean --noconfirm
 #
 # The executable bundles Streamlit, FastAPI, PyTorch, OpenCV, and all
 # dependencies so the app can run on a machine without Python installed.
@@ -10,12 +10,17 @@
 from PyInstaller.building.build_main import Analysis, PYZ, EXE
 import os
 
-# Sentinel project root
-project_root = os.path.abspath(".")
-sentinel_pkg = os.path.join(project_root, "sentinel")
+# Repository root (this spec lives at the repo root).
+project_root = os.path.abspath(SPECPATH)  # noqa: F821 - injected by PyInstaller
+package_parent = os.path.dirname(project_root)
 
-# Hidden imports needed by the stack but not always detected by PyInstaller
+# Hidden imports needed by the stack but not always detected by PyInstaller.
+# ``run.py`` launches the dashboard/API by import string/path, so the app
+# entry modules must be listed explicitly.
 hiddenimports = [
+    "sentinel.app.main",
+    "sentinel.app.ui.dashboard",
+    "sentinel.app.ui.triage_page",
     "streamlit",
     "fastapi",
     "uvicorn",
@@ -36,30 +41,28 @@ hiddenimports = [
 ]
 
 a = Analysis(
-    ["sentinel/run.py"],
-    pathex=[project_root],
+    [os.path.join(project_root, "run.py")],
+    pathex=[project_root, package_parent],
     binaries=[],
     datas=[
-        (sentinel_pkg, "sentinel"),
+        (os.path.join(project_root, "__init__.py"), "sentinel"),
+        (os.path.join(project_root, "app"), os.path.join("sentinel", "app")),
     ],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=None,
     noarchive=False,
+    optimize=0,
 )
 
-pyz = PYZ(a.pyz, a.exe_dependencies, a.binaries, a.zipfiles, a.datas, [])
+pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
-    a.zipfiles,
     a.datas,
     [],
     name="Sentinel",
